@@ -3,7 +3,7 @@ Example: authorization-aware agentic RAG.
 
 Retrieval is an ordinary agent tool that calls ``vector_store.similarity_search`` — the
 default pattern from the LangChain docs. Wrapping the store once with
-``to_authorized_vectorstore`` makes every search reverse-query ADS and push a
+``authorized_vectorstore`` makes every search reverse-query ADS and push a
 metadata filter down into the store, so each user only retrieves documents they are
 allowed to see. The tool code is unchanged.
 
@@ -39,8 +39,8 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_litellm import ChatLiteLLM
 
-from axiomatics_ai import AuthZConfig, to_authorized_vectorstore
-from axiomatics_ai import PDPConnection, RetrievalConfig
+from axiomatics_ai import AuthZConfig, authorized_vectorstore
+from axiomatics_ai import PdpConnection, RetrievalConfig
 
 load_dotenv()
 
@@ -85,12 +85,12 @@ _DOCS = [
     Document("Finance expense guidelines.", metadata={"department": "finance", "level": 1}),
 ]
 
-_config = AuthZConfig(connection=PDPConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
+_config = AuthZConfig(connection=PdpConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
 
 _vector_store = InMemoryVectorStore(DeterministicFakeEmbedding(size=32))
 _vector_store.add_documents(_DOCS)
 # One line: every search on this store is now authorization-filtered.
-_vector_store = to_authorized_vectorstore(_vector_store, _config)
+_vector_store = authorized_vectorstore(_vector_store, _config)
 
 
 @tool(parse_docstring=True)

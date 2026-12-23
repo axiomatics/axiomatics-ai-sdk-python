@@ -34,7 +34,7 @@ load_dotenv()
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.strands import authorized_strands_agent
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 MCP_URL = os.getenv("MCP_URL", "http://127.0.0.1:9320/mcp")
 MODEL = os.getenv("STRANDS_LLM_MODEL", os.getenv("LLM_MODEL", "openrouter/openai/gpt-5.6-luna"))
@@ -52,7 +52,7 @@ def build_agent(user: str, mcp_client: MCPClient):
     # THE one-line integration — all three enforcement points (defaults are all True).
     return authorized_strands_agent(
         agent,
-        AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
+        AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
     )
 
 

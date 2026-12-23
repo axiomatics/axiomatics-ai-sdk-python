@@ -1,7 +1,7 @@
 """
-Example: a custom AuthzHook — build your own audit / metrics from SDK events.
+Example: a custom AuthZHook — build your own audit / metrics from SDK events.
 
-Subclass ``AuthzHook`` and override only the events you care about. Each method receives
+Subclass ``AuthZHook`` and override only the events you care about. Each method receives
 one event object and returns nothing; do whatever you like with it. Hooks are observe-only
 (they never change a decision), path-independent (attach once, fire on every path), and
 isolated (an exception in a hook is logged, never breaks enforcement).
@@ -27,11 +27,11 @@ from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
 from langchain.tools import tool
 
-from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, AuthzHook
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, AuthZHook
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 
-class AuditHook(AuthzHook):
+class AuditHook(AuthZHook):
     """Collects denials and ADS latency into plain Python state you own."""
 
     def __init__(self):
@@ -68,7 +68,7 @@ def main():
     ads_url = os.getenv("PDP_BASE_URL", "http://localhost:8080")
 
     audit = AuditHook()
-    config = AuthZConfig(connection=PDPConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), hooks=[audit])
+    config = AuthZConfig(connection=PdpConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), hooks=[audit])
 
     model = ChatLiteLLM(model=os.getenv("LLM_MODEL"))
     agent = create_agent(

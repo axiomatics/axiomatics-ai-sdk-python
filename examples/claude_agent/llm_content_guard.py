@@ -39,7 +39,7 @@ from axiomatics_ai import (
     EnforcementPoint,
     EnricherSpec,
     LLMAttributeEnricher,
-    PDPConnection,
+    PdpConnection,
 )
 from axiomatics_ai.claude_agent import authorized_claude_options
 from axiomatics_ai.core.hooks import LoggingHook
@@ -61,7 +61,7 @@ class TopicVerdict(BaseModel):
 
 async def ask(config: AuthZConfig, user: str, question: str) -> None:
     base = ClaudeAgentOptions(model=MODEL, system_prompt=SYSTEM_PROMPT, max_turns=2)
-    options = authorized_claude_options(base, config, identity={"username": user})
+    options = authorized_claude_options(base, config, context={"username": user})
     parts: list[str] = []
     async with ClaudeSDKClient(options=options) as client:
         await client.query(question)
@@ -84,7 +84,7 @@ async def main() -> None:
     ads_url = os.getenv("PDP_BASE_URL", "http://localhost:8080")
     # ADS must already be running with domain_llm_content_guard.yaml loaded (see docs/running-ads.md)
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ads_url),
+        connection=PdpConnection(base_url=ads_url),
         enforcement={
             EnforcementPoint.BEFORE_MODEL: Enforcer(
                 action_name="before_model",

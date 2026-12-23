@@ -1,7 +1,7 @@
 """
 Example: PDP-driven tool filtering for LangGraph with multiple MCP servers.
 
-``MultiServerMCPClient.get_tools()`` loads the combined tool list from all configured MCP
+``_load_all_tools()`` loads the combined tool list from all configured MCP
 servers; ``authorized_mcp_tools(tools, config, context=...)`` then filters it per user with
 one batched PDP request before it is bound to the model.
 
@@ -22,11 +22,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import PythonStdioTransport
+from langchain.mcp import MCPAdapter
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.langchain_mcp import authorized_mcp_tools
 
 load_dotenv()
@@ -35,32 +36,27 @@ _LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-5.6-luna")
 _LLM_API_BASE = os.getenv("LLM_API_BASE") or None
 
 _CONFIG = AuthZConfig(
-    connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+    connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
     enforcement=standard_tool_enforcement(),
 )
 
 _HERE = Path(__file__).parent
-_MCP_CLIENT = MultiServerMCPClient(
-    {
-        "docs": {
-            "transport": "stdio",
-            "command": sys.executable,
-            "args": [str(_HERE / "mcp_docs_server.py")],
-        },
-        "accounts": {
-            "transport": "stdio",
-            "command": sys.executable,
-            "args": [str(_HERE / "mcp_account_server.py")],
-        },
-    }
-)
+_MCP_SERVERS = ["mcp_docs_server.py", "mcp_account_server.py"]
+
+
+async def _load_all_tools() -> list:
+    """The combined tool list of every server (one adapter per server keeps the tool names)."""
+    tools: list = []
+    for script in _MCP_SERVERS:
+        tools += await MCPAdapter(PythonStdioTransport(_HERE / script, python_cmd=sys.executable)).list_tools()
+    return tools
 
 
 async def build_graph_for_user(user_context: dict):
     """
     Build a LangGraph graph whose multi-server tool list is filtered for this user.
     """
-    all_tools = await _MCP_CLIENT.get_tools()
+    all_tools = await _load_all_tools()
     tools = authorized_mcp_tools(all_tools, _CONFIG, context=user_context)
     print(f"  permitted tools: {[t.name for t in tools]}")
 

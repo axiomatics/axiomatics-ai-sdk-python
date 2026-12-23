@@ -19,7 +19,7 @@ metadata:
       alice -- Permit on both tools -> always receives full, unmasked data
       bob   -- Deny on both tools   -> always receives masked / redacted data
 
-    Note: masking is application-level logic defined in the post_processor.
+    Note: masking is application-level logic defined in the strategy.
     ADS only drives the permit/deny decision.
 
 attributes:

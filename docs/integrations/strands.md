@@ -16,11 +16,11 @@ instance. It does **not** wrap or subclass the agent or its toolsets.
 from strands import Agent
 from strands.models.litellm import LiteLLMModel
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement, authorized_strands_agent
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement, authorized_strands_agent
 
 agent = authorized_strands_agent(
     Agent(model=LiteLLMModel(model_id="openai/gpt-5.6-luna"), tools=[mcp_client], state={"username": "alice"}),
-    AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
+    AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
 )
 ```
 

@@ -42,7 +42,7 @@ from axiomatics_ai import (
     EnforcementPoint,
     EnricherSpec,
     LLMAttributeEnricher,
-    PDPConnection,
+    PdpConnection,
 )
 from axiomatics_ai.core.hooks import LoggingHook
 from axiomatics_ai.openai_agents import authorized_openai_agent
@@ -87,7 +87,7 @@ async def main() -> None:
     # ADS must already be running with domain_llm_content_guard.yaml loaded (see docs/running-ads.md)
     model = OpenAIChatCompletionsModel(model=MODEL, openai_client=AsyncOpenAI(base_url=BASE_URL, api_key=API_KEY))
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ads_url),
+        connection=PdpConnection(base_url=ads_url),
         enforcement={
             EnforcementPoint.BEFORE_MODEL: Enforcer(
                 action_name="before_model",

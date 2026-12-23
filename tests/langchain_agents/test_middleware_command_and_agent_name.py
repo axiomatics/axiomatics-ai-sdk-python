@@ -18,7 +18,7 @@ from langgraph.types import Command
 
 import axiomatics_ai.core.authz_helpers as authz_helpers_module
 import axiomatics_ai.core.enforcement as enforcement_module
-from axiomatics_ai import AuthZConfig, LangChainAgentAuthZMiddleware, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, LangChainAgentAuthZMiddleware, PdpConnection, standard_tool_enforcement
 
 from .test_middleware_enforcement import CONTEXT, StubChatModel, _invoke, search_docs
 
@@ -28,7 +28,7 @@ KEPT = [{"id": "r1", "doc_type": "profile"}]
 
 def _post_only_config() -> AuthZConfig:
     return AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(visibility=False, invocation=False, post_invocation=True),
     )
 
@@ -67,10 +67,12 @@ def test_command_tool_messages_are_post_processed_and_other_update_keys_kept(fil
 
     out = mw.wrap_tool_call(_request(), lambda req: command)
 
-    assert isinstance(out, Command) and out is not command
+    assert isinstance(out, Command)
+    assert out is not command
     assert out.update["files"] == {"a.txt": "x"}
     tool_msg, kept_other = out.update["messages"]
-    assert json.loads(tool_msg.content) == KEPT and tool_msg.tool_call_id == "call_1"
+    assert json.loads(tool_msg.content) == KEPT
+    assert tool_msg.tool_call_id == "call_1"
     assert kept_other is other
     assert len(filtering) == 1
     # The original Command is not mutated.
@@ -111,7 +113,8 @@ def test_awrap_tool_call_post_processes_on_a_worker_thread(filtering):
     out = asyncio.run(mw.awrap_tool_call(_request("list_docs"), handler))
     assert json.loads(out.content) == KEPT
     out = asyncio.run(mw.awrap_tool_call(_request("task"), handler_command))
-    assert isinstance(out, Command) and json.loads(out.update["messages"][0].content) == KEPT
+    assert isinstance(out, Command)
+    assert json.loads(out.update["messages"][0].content) == KEPT
     assert len(filtering) == 2
 
 
@@ -127,13 +130,13 @@ def _visibility_subjects(monkeypatch, agent_name, context) -> list[dict]:
 
     monkeypatch.setattr(enforcement_module, "get_permitted_tools", permitted_tools)
     config = AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False),
     )
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="Hello.")]),
         tools=[search_docs],
-        middleware=[LangChainAgentAuthZMiddleware(config, agent_name=agent_name)],
+        middleware=[LangChainAgentAuthZMiddleware(config, acting_agent=agent_name)],
     )
     _invoke(agent, "sync", context)
     return subjects
@@ -151,6 +154,6 @@ def test_no_agent_name_leaves_the_subject_alone(monkeypatch):
 
 
 def test_agent_name_is_not_added_to_an_empty_subject():
-    mw = LangChainAgentAuthZMiddleware(_post_only_config(), agent_name="researcher")
+    mw = LangChainAgentAuthZMiddleware(_post_only_config(), acting_agent="researcher")
     assert mw._resolve({}).subject == {}
     assert mw._resolve(CONTEXT).subject["agent_name"] == "researcher"

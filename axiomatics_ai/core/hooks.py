@@ -1,6 +1,6 @@
 """Observe-only hooks for SDK enforcement.
 
-Users attach ``AuthzHook`` instances via ``AuthZConfig.hooks`` to react to what the
+Users attach ``AuthZHook`` instances via ``AuthZConfig.hooks`` to react to what the
 SDK is doing — logging, metrics, tracing, audit. Hooks NEVER change a decision; they
 only observe. All mutation stays in ``ContextProvider`` (inputs) and the
 post-invocation strategies / guards (outputs).
@@ -51,6 +51,34 @@ logger = logging.getLogger(__name__)
 _correlation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "axiomatics_correlation_id", default=None
 )
+
+# Set within shadow_scope(): decision events emitted there are marked ``shadow`` (the decision
+# was asked and logged, not enforced).
+_shadow: contextvars.ContextVar[bool] = contextvars.ContextVar("axiomatics_shadow", default=False)
+
+
+# When the enforcement step (the outermost correlation scope) began, for DecisionEvent.duration_ms.
+_step_started: contextvars.ContextVar[float | None] = contextvars.ContextVar("axiomatics_step_started", default=None)
+
+
+@contextlib.contextmanager
+def shadow_scope(on: bool = True):
+    """Mark the decision events emitted in the block as shadow decisions (logged, not enforced).
+
+    Args:
+        on (bool): False leaves the events as they are, so a caller can always enter it.
+
+    Yields:
+        None
+    """
+    if not on:
+        yield
+        return
+    token = _shadow.set(True)
+    try:
+        yield
+    finally:
+        _shadow.reset(token)
 
 
 @dataclass(frozen=True)
@@ -109,7 +137,7 @@ class DecisionEvent:
 
     Attributes:
         surface (str): The adapter that decided, e.g. ``"langchain_agents"``.
-        enforcement_point (str): The point, e.g. ``"tool_invocation"``.
+        enforcement_point (str): The ``EnforcementPoint`` value, e.g. ``"before_tool"``; ``"retrieval"`` for RAG filtering, ``"direct"`` for ``Authorizer`` calls.
         subject (dict): The subject attributes sent.
         action (dict): The action attributes sent.
         resource (Any): The resource attributes sent (for a batch, the names decided).
@@ -123,6 +151,13 @@ class DecisionEvent:
         environment (dict): The environment attributes sent (a transaction id, risk or posture
             attributes, the classified intent).
         timestamp (float): When the decision was made (epoch seconds).
+        acting_agent (str | None): The agent or sub-agent in the app that made the call: the
+            subject's ``AuthZConfig.attribute_names.acting_agent`` attribute.
+        shadow (bool): True when the point runs in shadow mode: ``decision`` is what the PDP
+            said, but it was not enforced (the call went through, the content passed).
+        duration_ms (float | None): How long the enforcement step had taken when it was
+            decided: the cache or PDP, and any enricher (LLM) call or synchronous human approval
+            before it. For an OpenTelemetry span (``OpenTelemetryHook``) or a latency metric.
     """
 
     surface: str
@@ -136,6 +171,9 @@ class DecisionEvent:
     correlation_id: str | None = None
     environment: dict = field(default_factory=dict)
     timestamp: float = field(default_factory=time.time)
+    acting_agent: str | None = None
+    shadow: bool = False
+    duration_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -186,7 +224,7 @@ class EnrichmentEvent:
     correlation_id: str | None = None
 
 
-class AuthzHook:
+class AuthZHook:
     """Base class for observe-only enforcement hooks.
 
     Override only the methods you care about; the defaults do nothing. Hooks never change a
@@ -230,18 +268,20 @@ class AuthzHook:
         """
 
 
-class LoggingHook(AuthzHook):
+class LoggingHook(AuthZHook):
     """Built-in hook that logs every event: a ready-made answer to "log all PDP calls".
 
-    Logs the URL, status, decision label and correlation id, never a request body.
+    Logs the URL, status, decision label and correlation id, never a request body. Who the
+    subject is and the classified text are personal data: they are logged only at DEBUG, in
+    a record of their own.
 
     Args:
-        logger_ (logging.Logger, optional): Where to log; ``axiomatics_ai.hooks`` by default.
+        logger (logging.Logger, optional): Where to log; ``axiomatics_ai.hooks`` by default.
         level (int): The log level for every record.
     """
 
-    def __init__(self, logger_: logging.Logger | None = None, level: int = logging.INFO) -> None:
-        self._log = logger_ or logging.getLogger("axiomatics_ai.hooks")
+    def __init__(self, logger: logging.Logger | None = None, level: int = logging.INFO) -> None:
+        self._log = logger or logging.getLogger("axiomatics_ai.hooks")
         self._level = level
 
     def on_pdp_request(self, event: PdpRequestEvent) -> None:
@@ -270,30 +310,32 @@ class LoggingHook(AuthzHook):
             )
 
     def on_decision(self, event: DecisionEvent) -> None:
-        """Log the decision: surface, point, outcome, cached flag, subject and detail.
+        """Log the decision: surface, point, outcome, cached flag and detail; the subject at DEBUG.
 
         Args:
             event (DecisionEvent): The decision.
         """
         self._log.log(
             self._level,
-            f"Decision [{event.surface}/{event.enforcement_point}] {event.decision} "
-            f"cached={event.cached} subject={event.subject} detail={event.detail} cid={event.correlation_id}",
+            f"Decision [{event.surface}/{event.enforcement_point}] {'shadow ' if event.shadow else ''}{event.decision} "
+            f"cached={event.cached} detail={event.detail} cid={event.correlation_id}",
         )
+        self._log.debug(f"Decision subject={event.subject} cid={event.correlation_id}")
 
     def on_enrichment(self, event: EnrichmentEvent) -> None:
-        """Log the enricher's outcome and the attributes it produced.
+        """Log the enricher's outcome and the attributes it produced; the classified text at DEBUG.
 
         Args:
             event (EnrichmentEvent): The classification.
         """
-        preview = event.content if len(event.content) <= 200 else event.content[:200] + "…"
         self._log.log(
             self._level,
             f"Enrichment [{event.point}/{event.enricher}] available={event.available} "
-            f"attributes={event.attributes} content={preview!r} in {event.latency_ms:.1f}ms "
-            f"cid={event.correlation_id}",
+            f"attributes={event.attributes} in {event.latency_ms:.1f}ms cid={event.correlation_id}",
         )
+        if self._log.isEnabledFor(logging.DEBUG):
+            preview = event.content if len(event.content) <= 200 else event.content[:200] + "…"
+            self._log.debug(f"Enrichment content={preview!r} cid={event.correlation_id}")
 
     def on_invalidation(self, event: InvalidationEvent) -> None:
         """Log how many cached decisions were dropped, and why.
@@ -308,7 +350,7 @@ class LoggingHook(AuthzHook):
         )
 
 
-class AuditLogHook(AuthzHook):
+class AuditLogHook(AuthZHook):
     """Built-in audit trail: one structured JSON record per decision and per cache invalidation.
 
     Each record has the fields AIMS §11 asks for: agent, delegated user, current actor, tool or
@@ -333,9 +375,9 @@ class AuditLogHook(AuthzHook):
         agent_attribute (str): The subject attribute lifted to the record's ``agent``.
         user_attribute (str): The subject attribute lifted to the record's ``user``.
         actor_attribute (str): The subject attribute lifted to the record's ``actor``.
-        agent_name_attribute (str): The subject attribute lifted to the record's
-            ``agent_name``: which agent in the app made the call (the main agent or a
-            sub-agent), as sent by ``AuthZConfig.attribute_names.acting_agent``.
+
+    The record's ``acting_agent`` is the event's: which agent in the app made the call (the main
+    agent or a sub-agent), read from ``AuthZConfig.attribute_names.acting_agent``.
     """
 
     def __init__(
@@ -349,13 +391,11 @@ class AuditLogHook(AuthzHook):
         agent_attribute: str = "agent_id",
         user_attribute: str = "user_id",
         actor_attribute: str = "actor_id",
-        agent_name_attribute: str = "agent_name",
     ) -> None:
         self._sink = sink or logging.getLogger("axiomatics_ai.audit")
         self._hash_chain = hash_chain
         self._names = {
             "agent_id": agent_attribute, "user_id": user_attribute, "actor_id": actor_attribute,
-            "agent_name": agent_name_attribute,
         }
         if signing_key is not None and not hash_chain:
             raise ValueError("AuditLogHook signs chained records only: set hash_chain=True")
@@ -379,12 +419,15 @@ class AuditLogHook(AuthzHook):
             "timestamp": _iso(event.timestamp),
             "correlation_id": event.correlation_id,
             **{field_: subject.get(name) for field_, name in self._names.items()},
+            "acting_agent": event.acting_agent,
             "surface": event.surface,
             "enforcement_point": event.enforcement_point,
             "action": (event.action or {}).get("name"),
             "resource": event.resource,
             "decision": event.decision,
             "cached": event.cached,
+            "shadow": event.shadow,
+            "duration_ms": event.duration_ms,
             "subject": subject,
             "environment": event.environment,
             "detail": event.detail,
@@ -537,11 +580,17 @@ class HookDispatcher:
     short-circuit, so the enforcement path pays nothing extra.
 
     Args:
-        hooks (list[AuthzHook], optional): The hooks to notify, in order.
+        hooks (list[AuthZHook], optional): The hooks to notify, in order.
+        acting_agent_attribute (str, optional): The subject attribute that names the acting
+            agent (``AuthZConfig.attribute_names.acting_agent``), lifted to
+            ``DecisionEvent.acting_agent``.
     """
 
-    def __init__(self, hooks: list[AuthzHook] | None = None) -> None:
-        self._hooks: list[AuthzHook] = list(hooks or [])
+    def __init__(
+        self, hooks: list[AuthZHook] | None = None, *, acting_agent_attribute: str | None = None,
+    ) -> None:
+        self._hooks: list[AuthZHook] = list(hooks or [])
+        self._acting_agent_attribute = acting_agent_attribute
 
     @property
     def active(self) -> bool:
@@ -577,9 +626,11 @@ class HookDispatcher:
             yield existing
             return
         token = _correlation_id.set(correlation_id or uuid.uuid4().hex)
+        started = _step_started.set(time.perf_counter())
         try:
             yield _correlation_id.get()
         finally:
+            _step_started.reset(started)
             _correlation_id.reset(token)
 
     def _dispatch(self, method: str, event: Any) -> None:
@@ -587,7 +638,7 @@ class HookDispatcher:
             try:
                 getattr(hook, method)(event)
             except Exception:
-                logger.exception(f"AuthzHook {type(hook).__name__}.{method} raised; ignoring")
+                logger.exception(f"AuthZHook {type(hook).__name__}.{method} raised; ignoring")
 
     def pdp_request(self, *, endpoint: str, url: str, protocol: str, request: dict) -> None:
         """Emit a ``PdpRequestEvent``.
@@ -653,6 +704,9 @@ class HookDispatcher:
             action=action, resource=resource, decision=decision, cached=cached,
             detail=detail or {}, correlation_id=_correlation_id.get(),
             environment=environment or {},
+            acting_agent=(subject or {}).get(self._acting_agent_attribute) if self._acting_agent_attribute else None,
+            shadow=_shadow.get(),
+            duration_ms=_since_step_started(),
         ))
 
     def invalidation(self, *, subject: dict, removed: int, reason: str = "") -> None:
@@ -691,6 +745,11 @@ class HookDispatcher:
             available=available, latency_ms=latency_ms, error=error,
             correlation_id=_correlation_id.get(),
         ))
+
+
+def _since_step_started() -> float | None:
+    started = _step_started.get()
+    return None if started is None else round((time.perf_counter() - started) * 1000, 3)
 
 
 def correlate_events(method):

@@ -12,7 +12,7 @@ import logging
 import pytest
 
 import axiomatics_ai.core.enforcement as enforcement_module
-from axiomatics_ai import AuthZConfig, AuthzHook, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, AuthZHook, standard_tool_enforcement
 from axiomatics_ai.core.enforcement import authorized_call, authorized_tool_invocation
 from axiomatics_ai.core.pdp import (
     Advice,
@@ -57,7 +57,7 @@ class _Approver:
         return self.answer
 
 
-class _Recorder(AuthzHook):
+class _Recorder(AuthZHook):
     def __init__(self):
         self.decisions = []
 
@@ -193,7 +193,8 @@ class TestReuse:
     def test_approval_with_ttl_is_reused_for_the_same_call(self, ttl_pdp):
         approver = _Approver()
         config = _config(approver)
-        assert _call(config) and _call(config)
+        assert _call(config)
+        assert _call(config)
         assert len(approver.requests) == 1
 
     def test_different_arguments_need_a_new_approval(self, ttl_pdp):
@@ -240,7 +241,9 @@ class TestEventsAndCache:
         assert [e.decision for e in recorder.decisions] == ["approval_required", "approved", "permit"]
         assert len({e.correlation_id for e in recorder.decisions}) == 1
         answer = recorder.decisions[1].detail
-        assert answer["approver"] == "manager" and answer["source"] == "approver" and answer["request_id"]
+        assert answer["approver"] == "manager"
+        assert answer["source"] == "approver"
+        assert answer["request_id"]
         assert recorder.decisions[0].detail["advice"] == [
             {"id": "require-approval", "attributes": {"reason": "Over 100 EUR"}},
         ]
@@ -263,7 +266,8 @@ class TestEventsAndCache:
             obligations_and_advice=ObligationsAndAdviceConfig(handlers={"log": lambda o, c: seen.append(o.id)}),
         )
         cache = config.build_cache()
-        assert _call(config, cache=cache) and _call(config, cache=cache)
+        assert _call(config, cache=cache)
+        assert _call(config, cache=cache)
         assert seen == ["log", "log"]
 
     def test_unreachable_pdp_is_not_cached(self, monkeypatch):
@@ -335,7 +339,8 @@ class TestFrameworkInterrupts:
 
     def test_the_approver_answers_before_any_interrupt(self, pdp):
         decision = _decide(_config(_Approver()), can_interrupt=True)
-        assert decision.permitted is True and decision.pending is None
+        assert decision.permitted is True
+        assert decision.pending is None
 
     @pytest.mark.parametrize(("answer", "permitted", "label"), [
         (ApprovalDecision(True, approver="alice"), True, "approved"),
@@ -344,7 +349,8 @@ class TestFrameworkInterrupts:
     def test_resume_with_the_answer(self, pdp, answer, permitted, label):
         recorder = _Recorder()
         decision = _decide(_config(hooks=[recorder]), approval=answer, can_interrupt=True)
-        assert decision.permitted is permitted and decision.pending is None
+        assert decision.permitted is permitted
+        assert decision.pending is None
         # the "approval required" outcome was logged when the engine paused; not again here
         assert recorder.decisions[0].decision == label
         assert recorder.decisions[0].detail["source"] == "interrupt"
@@ -352,7 +358,8 @@ class TestFrameworkInterrupts:
     def test_without_interrupt_or_approver_the_rejection_is_logged(self, pdp):
         recorder = _Recorder()
         decision = _decide(_config(hooks=[recorder]))
-        assert decision.permitted is False and decision.pending is None
+        assert decision.permitted is False
+        assert decision.pending is None
         assert [e.decision for e in recorder.decisions] == ["approval_required", "rejected", "deny"]
         assert recorder.decisions[1].detail["source"] == "none"
 
@@ -371,8 +378,10 @@ class TestPayloadAndAnswers:
         payload = request.to_payload()
         json.dumps(payload)
         assert payload["type"] == "axiomatics.approval_request"
-        assert payload["tool_name"] == "pay_invoice" and payload["reason"] == "Over 100 EUR"
-        assert "subject" not in payload and payload["request_id"] == request.request_id
+        assert payload["tool_name"] == "pay_invoice"
+        assert payload["reason"] == "Over 100 EUR"
+        assert "subject" not in payload
+        assert payload["request_id"] == request.request_id
 
     @pytest.mark.parametrize(("answer", "approved"), [
         (True, True), (False, False), ({"approved": True, "approver": "bob"}, True),
@@ -449,7 +458,8 @@ class TestPreCheck:
             obligations_and_advice=ObligationsAndAdviceConfig(handlers={"log": lambda o, c: seen.append(1)}),
         )
         assert self._check(config) is None
-        assert seen == [] and recorder.decisions == []
+        assert seen == []
+        assert recorder.decisions == []
 
     def test_an_approver_means_no_pause(self, pdp):
         assert self._check(_config(_Approver())) is None
@@ -502,6 +512,14 @@ class TestApprovalRequestAndAuditTrail:
         assert first.pending.request_id != second.pending.request_id
         assert recorder.decisions[0].correlation_id != recorder.decisions[1].correlation_id
 
+    def test_two_callers_reusing_a_call_id_get_different_correlation_ids(self, pdp):
+        # Numbered per-turn call ids repeat across users: their audit trails must not merge.
+        recorder = _Recorder()
+        config = _config(hooks=[recorder])
+        _decide(config, can_interrupt=True, call_id="call-1", subject={"user_id": "alice"})
+        _decide(config, can_interrupt=True, call_id="call-1", subject={"user_id": "bob"})
+        assert recorder.decisions[0].correlation_id != recorder.decisions[1].correlation_id
+
     def test_a_rejection_ends_with_a_final_deny(self, pdp):
         recorder = _Recorder()
         _decide(_config(hooks=[recorder]), approval=ApprovalDecision(False), can_interrupt=True, call_id="c")
@@ -547,7 +565,8 @@ class TestResumeWithoutReasking:
         _decide(config, can_interrupt=True, call_id="c1")                       # pauses
         replay = _decide(config, can_interrupt=True, call_id="c1")              # replay, no answer yet
         final = _decide(config, approval=APPROVED, can_interrupt=True, call_id="c1")
-        assert replay.pending is not None and final.permitted is True
+        assert replay.pending is not None
+        assert final.permitted is True
         # the first ask, then the evaluation with the approval attribute — nothing in between
         assert pdp.environments == [{"channel": "chat"}, {"channel": "chat", "approval_granted": True}]
         assert [e.decision for e in recorder.decisions] == ["approval_required", "approved", "permit"]

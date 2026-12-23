@@ -18,7 +18,7 @@ import pytest
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.openai_agents.authz import _OpenAIAuthZ
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 ADS_URL = "http://localhost:8080"
 MCP_TOOLS = ["search_docs", "get_account_balance", "send_email"]
@@ -29,7 +29,7 @@ class TestOpenAIVisibilityAgainstRealAds:
     domain_yaml = "domain_gateway.yaml"
 
     def test_permitted_tools_per_subject(self, ads_server):
-        az = _OpenAIAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
+        az = _OpenAIAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
         assert az.permitted_tools({"username": "alice"}, list(MCP_TOOLS)) == set(MCP_TOOLS)
         assert az.permitted_tools({"username": "bob"}, list(MCP_TOOLS)) == {"search_docs"}
 
@@ -39,7 +39,7 @@ class TestOpenAIInvocationAgainstRealAds:
     domain_yaml = "domain_tool_invocation.yaml"
 
     def test_invocation_denial_per_policy(self, ads_server):
-        az = _OpenAIAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
+        az = _OpenAIAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
         alice = {"username": "alice"}
         bob = {"username": "bob"}
 
@@ -54,7 +54,7 @@ class TestOpenAIPostInvocationAgainstRealAds:
     domain_yaml = "domain_all_authz_enabled.yaml"
 
     def test_filter_result_per_subject(self, ads_server):
-        az = _OpenAIAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
+        az = _OpenAIAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
         records = [{"id": "d1", "doc_type": "public"}, {"id": "d2", "doc_type": "classified"}]
         # default MCP on_invoke_tool shape: {'type':'text','text':'<json list>'}
         payload = {"type": "text", "text": json.dumps(records)}

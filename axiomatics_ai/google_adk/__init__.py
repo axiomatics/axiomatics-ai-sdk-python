@@ -5,7 +5,7 @@
 
     agent = authorized_adk_agent(
         Agent(model=LiteLlm(...), name="ads_agent", tools=[mcp_toolset]),
-        AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
+        AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
     )
     # identity via session state (bind once) or run_async(state_delta=...) per invocation
 

@@ -6,7 +6,13 @@
 - ``decision``    — what a PDP returns: ``Decision``, ``Obligation``, ``Advice``, ``PdpDecision``.
 - ``obligations`` — what the PEP does with obligations and advice, including human approval.
 - ``attributes``  — the values a request can carry (the value guard).
+- ``oauth``       — ``OAuthClientCredentials``, a bearer token for a PDP that requires one.
+
+The import paths of this package and of its ``xacml`` and ``authzen`` modules are stable: an
+app that builds its own wire requests can use ``xacml.build_request`` /
+``xacml.build_multi_request`` and ``authzen.build_request`` directly.
 """
+from axiomatics_ai.core.pdp import authzen, xacml
 from axiomatics_ai.core.pdp.attributes import sendable_attributes, strip_none
 from axiomatics_ai.core.pdp.client import (
     HealthCheckResult,
@@ -17,6 +23,7 @@ from axiomatics_ai.core.pdp.client import (
     flatten_to_provided_attributes,
 )
 from axiomatics_ai.core.pdp.decision import Advice, Decision, Obligation, PdpDecision
+from axiomatics_ai.core.pdp.oauth import OAuthClientCredentials
 from axiomatics_ai.core.pdp.obligations import (
     ApprovalConfig,
     ApprovalDecision,
@@ -34,6 +41,7 @@ __all__ = [
     "ApprovalRequest",
     "Decision",
     "HealthCheckResult",
+    "OAuthClientCredentials",
     "Obligation",
     "ObligationContext",
     "ObligationsAndAdviceConfig",
@@ -44,7 +52,9 @@ __all__ = [
     "PdpRequestError",
     "PermittedNames",
     "Resolution",
+    "authzen",
     "flatten_to_provided_attributes",
     "sendable_attributes",
     "strip_none",
+    "xacml",
 ]

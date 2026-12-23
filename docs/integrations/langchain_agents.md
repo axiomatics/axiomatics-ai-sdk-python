@@ -16,7 +16,7 @@ Install the `langchain-agents` extra, and `deepagents` too for `create_authorize
 
 ```python
 from langchain_litellm import ChatLiteLLM
-from axiomatics_ai import create_authorized_agent, AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import create_authorized_agent, AuthZConfig, PdpConnection, standard_tool_enforcement
 
 model = ChatLiteLLM(model="openai/gpt-5.6-luna")
 
@@ -24,7 +24,7 @@ agent = create_authorized_agent(
     model=model,
     tools=tools,
     config=AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
     ),
 )
@@ -46,10 +46,10 @@ control of the middleware list:
 
 ```python
 from langchain.agents import create_agent
-from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, PdpConnection, standard_tool_enforcement
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement=standard_tool_enforcement(),
 )
 agent = create_agent(
@@ -164,7 +164,7 @@ A configuration that enables every point this path supports:
 
 ```python
 AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement={
         # Input content guard (optional) — an LLM enricher classifies the prompt; the PDP decides.
         EnforcementPoint.BEFORE_MODEL:    Enforcer(action_name="before_model",
@@ -240,10 +240,10 @@ See [Post-invocation](../post-invocation.md) for the full reference, `PostInvoca
 fields, and the custom strategy guide.
 
 ```python
-from axiomatics_ai import AuthZConfig, ColumnMaskStrategy, Enforcer, EnforcementPoint, PDPConnection, create_authorized_agent
+from axiomatics_ai import AuthZConfig, ColumnMaskStrategy, Enforcer, EnforcementPoint, PdpConnection, create_authorized_agent
 
 agent = create_authorized_agent(model=model, tools=tools, config=AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement={EnforcementPoint.AFTER_TOOL: Enforcer(
         action_name="post_invocation",
         strategy=ColumnMaskStrategy("ssn", "dob"),

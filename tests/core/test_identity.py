@@ -24,6 +24,7 @@ from axiomatics_ai.core.identity import (
     AgentIdentityAttributes,
     AgentIdentityContextProvider,
     Claim,
+    ClaimMap,
     JwtVerification,
     RarMapping,
     TokenVerificationError,
@@ -130,7 +131,8 @@ class TestJwtVerification:
 class TestVerifyAccessToken:
     def test_valid_rsa_token(self):
         claims = _verify(_token())
-        assert claims["sub"] == "alice" and claims["client_id"] == "agent-1"
+        assert claims["sub"] == "alice"
+        assert claims["client_id"] == "agent-1"
 
     def test_valid_ec_token(self):
         assert _verify(_token(key=_EC, alg="ES256"), public_key=_EC.public_key())["sub"] == "alice"
@@ -141,25 +143,30 @@ class TestVerifyAccessToken:
 
     @pytest.mark.parametrize("typ", ["JWT", None])
     def test_id_token_type_rejected(self, typ):
+        token = _token(typ=typ)
         with pytest.raises(TokenVerificationError, match="not an access token"):
-            _verify(_token(typ=typ))
+            _verify(token)
 
     def test_require_typ_false_accepts_plain_jwt(self):
         assert _verify(_token(typ="JWT"), _verification(require_typ=False))["sub"] == "alice"
 
     def test_wrong_audience(self):
+        token = _token(_claims(aud="https://someone-else.example"))
         with pytest.raises(TokenVerificationError):
-            _verify(_token(_claims(aud="https://someone-else.example")))
+            _verify(token)
 
     def test_untrusted_issuer_rejected_and_keys_only_from_trusted_issuers(self):
         keys = StaticKeys(_RSA.public_key())
+        token = _token(_claims(iss="https://evil.example"))
+        verification = _verification()
         with pytest.raises(TokenVerificationError, match="not signed by a trusted issuer"):
-            verify_access_token(_token(_claims(iss="https://evil.example")), _verification(), keys)
+            verify_access_token(token, verification, keys)
         assert keys.fetched == [ISSUER]              # never the token's own (untrusted) issuer
 
     def test_trusted_issuer_claimed_but_signed_by_another_key(self):
+        token = _token(key=_OTHER_RSA)
         with pytest.raises(TokenVerificationError, match="Signature verification failed"):
-            _verify(_token(key=_OTHER_RSA))          # iss says ISSUER, but ISSUER's key disagrees
+            _verify(token)          # iss says ISSUER, but ISSUER's key disagrees
 
     def test_nothing_read_before_verification(self, monkeypatch):
         calls = []
@@ -174,18 +181,23 @@ class TestVerifyAccessToken:
             def signing_key(self, token, issuer):
                 raise jwt.PyJWKClientError("Unable to find a signing key that matches")
 
+        access_token = _token()
+        verification = _verification(issuer=["https://a.example", ISSUER])
+        no_keys = NoKeys()
         with pytest.raises(TokenVerificationError, match="not signed by a trusted issuer"):
-            verify_access_token(_token(), _verification(issuer=["https://a.example", ISSUER]), NoKeys())
+            verify_access_token(access_token, verification, no_keys)
 
     def test_expired(self):
+        token = _token(_claims(exp=int(time.time()) - 120))
         with pytest.raises(TokenVerificationError, match="expired"):
-            _verify(_token(_claims(exp=int(time.time()) - 120)))
+            _verify(token)
 
     def test_expired_within_leeway_accepted(self):
         token = _token(_claims(exp=int(time.time()) - 10))
         assert _verify(token, _verification(leeway_seconds=30))["sub"] == "alice"
+        verification = _verification(leeway_seconds=0)
         with pytest.raises(TokenVerificationError):
-            _verify(token, _verification(leeway_seconds=0))
+            _verify(token, verification)
 
     def test_hs256_rejected(self):
         token = jwt.encode(_claims(), "shared-secret-that-is-long-enough-for-hs256", algorithm="HS256",
@@ -196,22 +208,26 @@ class TestVerifyAccessToken:
     def test_alg_none_rejected(self):
         token = jwt.encode(_claims(), None, algorithm="none", headers={"typ": "at+jwt"})
         keys = StaticKeys(_RSA.public_key())
+        verification = _verification()
         with pytest.raises(TokenVerificationError, match="not allowed"):
-            verify_access_token(token, _verification(), keys)
+            verify_access_token(token, verification, keys)
         assert keys.fetched == [ISSUER]              # a trusted issuer's key; alg none still refused
 
     def test_allowed_asymmetric_but_not_configured_alg_rejected(self):
+        token = _token(alg="RS512")
         with pytest.raises(TokenVerificationError, match="not allowed"):
-            _verify(_token(alg="RS512"))  # asymmetric, but not in the default allowlist
+            _verify(token)  # asymmetric, but not in the default allowlist
 
     def test_wrong_key(self):
+        token = _token(key=_OTHER_RSA)
         with pytest.raises(TokenVerificationError):
-            _verify(_token(key=_OTHER_RSA))
+            _verify(token)
 
     @pytest.mark.parametrize("missing", ["sub", "exp"])
     def test_missing_required_claim(self, missing):
+        token = _token(_claims(**{missing: None}))
         with pytest.raises(TokenVerificationError):
-            _verify(_token(_claims(**{missing: None})))
+            _verify(token)
 
     @pytest.mark.parametrize("token", ["not-a-jwt", "a.b.c", ""])
     def test_malformed(self, token):
@@ -299,15 +315,17 @@ class TestKeySource:
 
     def test_discovery_failure_raises(self, monkeypatch, fake_jwk_client):
         monkeypatch.setattr(httpx, "get", lambda url, **kw: _response(200, {"issuer": ISSUER}))  # no jwks_uri
+        key_source = _KeySource(_verification())
         with pytest.raises(TokenVerificationError, match="jwks_uri"):
-            _KeySource(_verification()).signing_key("t", ISSUER)
+            key_source.signing_key("t", ISSUER)
         assert fake_jwk_client.created == []
 
     def test_non_json_discovery_document_is_a_clean_failure(self, monkeypatch, fake_jwk_client):
         html = httpx.Response(200, text="<html>login</html>", request=httpx.Request("GET", "http://x"))
         monkeypatch.setattr(httpx, "get", lambda url, **kw: html)
+        key_source = _KeySource(_verification())
         with pytest.raises(TokenVerificationError, match="jwks_uri"):
-            _KeySource(_verification()).signing_key("t", ISSUER)
+            key_source.signing_key("t", ISSUER)
 
     def test_non_json_discovery_denies_rather_than_errors(self, monkeypatch, fake_jwk_client):
         html = httpx.Response(200, text="not json", request=httpx.Request("GET", "http://x"))
@@ -368,7 +386,7 @@ class TestClaimValidation:
 
     def test_rar_field_must_be_name_or_claim(self):
         with pytest.raises(ValueError):
-            AgentIdentityContextProvider(_verification(), rar=RarMapping(type="payment", fields={"amount": 5}))
+            RarMapping(type="payment", fields={"amount": 5})
 
 
 # ── Claim mapping (no token) ────────────────────────────────────────────────────
@@ -418,7 +436,8 @@ class TestClaimMapping:
     def test_raw_claims_not_forwarded(self):
         provider, _ = _provider()
         subject = provider.subject_from_claims(_claims(email="a@b.c", realm_access={"roles": ["x"]}))
-        assert "email" not in subject and "realm_access" not in subject
+        assert "email" not in subject
+        assert "realm_access" not in subject
 
     def test_renamed_and_omitted_attributes(self):
         names = AgentIdentityAttributes(user_id="uid", agent_id=None, scopes=None, transaction_id="txid")
@@ -464,7 +483,8 @@ class TestClaimMapping:
         )
         preview = provider.preview(_claims())
         assert preview.subject["is_admin"] is True
-        assert "blob" not in preview.subject and "blob" in preview.dropped
+        assert "blob" not in preview.subject
+        assert "blob" in preview.dropped
 
     def test_is_user_present_override(self):
         class Provider(AgentIdentityContextProvider):
@@ -572,7 +592,8 @@ class TestRarMapping:
     def test_custom_prefix(self):
         provider, _ = _provider(rar=RarMapping(type="payment_initiation", prefix="grant_"))
         subject = provider.subject_from_claims(_claims(authorization_details=[_payment()]))
-        assert subject["grant_available"] is True and subject["grant_type"] == "payment_initiation"
+        assert subject["grant_available"] is True
+        assert subject["grant_type"] == "payment_initiation"
 
 
 # ── Provider: verification, caching, expiry ─────────────────────────────────────
@@ -604,7 +625,8 @@ class TestProviderVerification:
             assert provider.get_subject(_headers(token)) == {}
             assert provider.get_environment(_headers(token)) == {}
         warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1 and "not verified" in warnings[0]      # subject + environment: one check
+        assert len(warnings) == 1
+        assert "not verified" in warnings[0]  # subject + environment: one check
         assert not any(token in w for w in warnings)
 
     def test_rejected_token_is_remembered_and_logged_once(self, caplog):
@@ -693,7 +715,8 @@ class TestProviderVerification:
         copy._keys = StaticKeys(_RSA.public_key())
         assert isinstance(copy, AgentIdentityContextProvider)
         assert copy.verification.audiences == [other]
-        assert copy.claims == provider.claims and copy.rar is provider.rar
+        assert copy.claims == provider.claims
+        assert copy.rar is provider.rar
         assert copy.attributes is provider.attributes
 
         token = _token(_claims(aud=other, tenant="t1"))
@@ -776,8 +799,9 @@ class TestClaimsFrom:
         assert any("not verified here" in r.getMessage() for r in caplog.records)
 
     def test_for_audience_is_not_available(self):
+        provider = self._provider()
         with pytest.raises(ValueError, match="for_audience"):
-            self._provider().for_audience("x")
+            provider.for_audience("x")
 
 
 class TestProviderSourceValidation:
@@ -786,13 +810,92 @@ class TestProviderSourceValidation:
             AgentIdentityContextProvider()
 
     def test_not_both(self):
+        verification = _verification()
         with pytest.raises(ValueError, match="exactly one"):
-            AgentIdentityContextProvider(_verification(), claims_from=lambda ctx: {})
+            AgentIdentityContextProvider(verification, claims_from=lambda ctx: {})
 
     def test_token_from_needs_verification(self):
         with pytest.raises(ValueError, match="token_from"):
             AgentIdentityContextProvider(claims_from=lambda ctx: {}, token_from=lambda ctx: "t")
 
     def test_rar_needs_location_with_claims_from(self):
+        rar = RarMapping(type="payment_initiation")
         with pytest.raises(ValueError, match="location"):
-            AgentIdentityContextProvider(claims_from=lambda ctx: {}, rar=RarMapping(type="payment_initiation"))
+            AgentIdentityContextProvider(claims_from=lambda ctx: {}, rar=rar)
+
+
+class TestClaimMap:
+    """Where each identity provider puts the user, the client and the scopes."""
+
+    @staticmethod
+    def _map(claim_map, token_claims, **kw):
+        provider = AgentIdentityContextProvider(claims_from=lambda ctx: ctx, claim_map=claim_map, **kw)
+        return provider.preview(token_claims)
+
+    def test_default_is_rfc_9068(self):
+        preview = self._map(None, {"sub": "alice", "client_id": "agent-1", "scope": "a b"})
+        assert preview.subject == {"user_id": "alice", "agent_id": "agent-1", "scopes": ["a", "b"]}
+
+    def test_entra_delegated_token(self):
+        claims = {
+            "sub": "pairwise-xyz", "oid": "user-oid", "azp": "client-app", "scp": "Files.Read Mail.Send",
+            "roles": ["Reader"], "tid": "tenant-1", "idtyp": "user",
+        }
+        assert self._map(ClaimMap.entra(), claims).subject == {
+            "user_id": "user-oid", "agent_id": "client-app", "scopes": ["Files.Read", "Mail.Send"],
+            "roles": ["Reader"], "tenant_id": "tenant-1",
+        }
+
+    def test_entra_app_only_token_has_no_user(self):
+        claims = {"sub": "sp-oid", "oid": "sp-oid", "azp": "daemon", "roles": ["Tasks.Write"], "idtyp": "app"}
+        subject = self._map(ClaimMap.entra(), claims).subject
+        assert "user_id" not in subject
+        assert subject["agent_id"] == "daemon"
+        assert subject["roles"] == ["Tasks.Write"]
+
+    def test_entra_v1_token_names_the_client_in_appid(self):
+        claims = {"oid": "user-oid", "appid": "legacy-client", "scp": "User.Read"}
+        assert self._map(ClaimMap.entra(), claims).subject["agent_id"] == "legacy-client"
+
+    def test_okta_user_and_client_credentials_tokens(self):
+        user = {"sub": "alice@example.com", "uid": "00u1", "cid": "0oa1", "scp": ["read", "write"], "groups": ["Finance"]}
+        assert self._map(ClaimMap.okta(), user).subject == {
+            "user_id": "00u1", "agent_id": "0oa1", "scopes": ["read", "write"], "groups": ["Finance"],
+        }
+        machine = {"sub": "0oa1", "cid": "0oa1", "scp": ["read"]}
+        assert self._map(ClaimMap.okta(), machine).subject == {"agent_id": "0oa1", "scopes": ["read"]}
+
+    def test_keycloak_roles_and_service_account(self):
+        user = {
+            "sub": "kc-user", "azp": "web", "scope": "openid profile", "preferred_username": "alice",
+            "realm_access": {"roles": ["employee"]}, "resource_access": {"billing": {"roles": ["approver"]}},
+        }
+        assert self._map(ClaimMap.keycloak(client_roles_of="billing"), user).subject == {
+            "user_id": "kc-user", "agent_id": "web", "scopes": ["openid", "profile"],
+            "roles": ["employee"], "client_roles": ["approver"],
+        }
+        service = {"sub": "kc-sa", "azp": "batch", "preferred_username": "service-account-batch", "scope": "profile"}
+        assert "user_id" not in self._map(ClaimMap.keycloak(), service).subject
+
+    def test_the_providers_own_claims_win_over_the_presets(self):
+        claims = {"oid": "u", "azp": "c", "scp": "x", "roles": ["Reader"]}
+        subject = self._map(ClaimMap.entra(), claims, claims={"roles": "app_roles"}).subject
+        assert subject["app_roles"] == ["Reader"]
+        assert "roles" not in subject
+
+    def test_custom_map_with_a_nested_user_claim(self):
+        cmap = ClaimMap(user_id="ext.user", agent_id=("client", "client_id"))
+        subject = self._map(cmap, {"sub": "s", "ext": {"user": "u-7"}, "client": "c-1"}).subject
+        assert subject["user_id"] == "u-7"
+        assert subject["agent_id"] == "c-1"
+
+    def test_for_audience_keeps_the_claim_map(self):
+        provider = AgentIdentityContextProvider(_verification(), claim_map=ClaimMap.okta())
+        assert provider.for_audience("https://other.example").claim_map == ClaimMap.okta()
+
+    def test_verified_entra_token_end_to_end(self):
+        provider, keys = _provider(claim_map=ClaimMap.entra())
+        token = _token(_claims(sub="pairwise", oid="user-oid", azp="client-app", scp="Files.Read", client_id=None))
+        subject = provider.get_subject({"authorization": f"Bearer {token}"})
+        assert subject["user_id"] == "user-oid"
+        assert subject["agent_id"] == "client-app"

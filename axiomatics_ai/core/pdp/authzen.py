@@ -82,8 +82,8 @@ def build_batch_request(
     *,
     subject: dict,
     action: dict,
-    resource_attr_id: str,
-    resource_names: list[str],
+    resource_name_attribute: str,
+    resources: list[str],
     environment: dict | None = None,
     resource_extra_attrs: list[dict] | None = None,
 ) -> dict:
@@ -96,19 +96,19 @@ def build_batch_request(
     Args:
         subject (dict): Subject attributes, shared by every evaluation.
         action (dict): Action attributes, shared by every evaluation.
-        resource_attr_id (str): The attribute each resource name is sent as.
-        resource_names (list[str]): One evaluation per name.
+        resource_name_attribute (str): The attribute each resource name is sent as.
+        resources (list[str]): One evaluation per name.
         environment (dict, optional): Environment attributes, shared by every evaluation.
-        resource_extra_attrs (list[dict], optional): A list parallel to ``resource_names``
+        resource_extra_attrs (list[dict], optional): A list parallel to ``resources``
             adding attributes to each resource.
 
     Returns:
         dict: The request body.
     """
-    extras = paired_extras(resource_names, resource_extra_attrs)
+    extras = paired_extras(resources, resource_extra_attrs)
     evaluations = []
-    for name, extra in zip(resource_names, extras, strict=True):
-        resource = {resource_attr_id: name}
+    for name, extra in zip(resources, extras, strict=True):
+        resource = {resource_name_attribute: name}
         resource.update(_properties(extra))
         evaluations.append({"resource": _resource(resource, resource_id=str(name))})
 
@@ -186,27 +186,27 @@ def parse_result(result: Any) -> PdpDecision:
     )
 
 
-def parse_batch_response(response: Any, resource_names: list[str]) -> dict[str, PdpDecision]:
+def parse_batch_response(response: Any, resources: list[str]) -> dict[str, PdpDecision]:
     """Read a batch (``/evaluations``) response: one decision per name, by position.
 
     AuthZEN returns decisions as an ordered list with no echoed attributes, so results are
-    correlated to ``resource_names`` by position (the XACML path parses the echoed attribute
+    correlated to ``resources`` by position (the XACML path parses the echoed attribute
     instead).
 
     Args:
         response (Any): The response body, or None when the PDP was unreachable.
-        resource_names (list[str]): The names that were asked about, in request order.
+        resources (list[str]): The names that were asked about, in request order.
 
     Returns:
         dict[str, PdpDecision]: Each name's decision; none has a decision when the response
         doesn't hold exactly one evaluation per name.
     """
     evaluations = response.get("evaluations", []) if isinstance(response, dict) else []
-    if not isinstance(evaluations, list) or len(evaluations) != len(resource_names):
+    if not isinstance(evaluations, list) or len(evaluations) != len(resources):
         # Matched by position: a list of another length can't be lined up with the names
         # (a missing entry would shift every later decision), so none is read.
         evaluations = []
     return {
         name: parse_result(evaluations[i] if i < len(evaluations) else None)
-        for i, name in enumerate(resource_names)
+        for i, name in enumerate(resources)
     }

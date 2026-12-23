@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 
-from axiomatics_ai import AuthzHook, DefaultClientContextProvider, DefaultServerContextProvider
+from axiomatics_ai import AuthZHook, DefaultClientContextProvider, DefaultServerContextProvider
 
 INVOICES = {
     "INV-42": {"amount": 40.0, "creditor": "Cafe Einstein"},
@@ -77,11 +77,11 @@ class InvoiceServerContextProvider(DefaultServerContextProvider):
         return with_invoice_amount(resource, args)
 
 
-class AuditHook(AuthzHook):
+class AuditHook(AuthZHook):
     """Prints each tool-invocation decision — the audit trail of the approval flow."""
 
     def on_decision(self, event):
-        if event.enforcement_point == "tool_invocation":
+        if event.enforcement_point == "before_tool":
             extra = {k: v for k, v in event.detail.items() if k in ("source", "evaluated_again", "not_approved")}
             for kind in ("advice", "obligations"):
                 # each is {"id": ..., "attributes": {...}}; show the id and the policy's reason

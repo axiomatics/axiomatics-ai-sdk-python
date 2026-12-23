@@ -1,12 +1,12 @@
 # Build recipe (PEP 517/518): how tools turn this source into a wheel/sdist. `requires` are
 # build-time-only deps (isolated from runtime `dependencies`); `build-backend` does the build.
 [build-system]
-requires = ["hatchling>=1.26", "hatch-fancy-pypi-readme>=24.1"]
+requires = ["hatchling>=1.27", "hatch-fancy-pypi-readme>=24.1"]
 build-backend = "hatchling.build"
 
 [project]
 name = "axiomatics-ai-sdk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Externalized ABAC for AI applications: enforce PDP policies (XACML 3.0 JSON or OpenID AuthZEN) across agents, tools, MCP servers, A2A agents, and RAG"
 # The PyPI page is README.md with its relative links made absolute: see
 # [tool.hatch.metadata.hooks.fancy-pypi-readme] below.
@@ -20,13 +20,18 @@ keywords = [
     "pdp", "policy decision point",
     "pep", "policy enforcement point",
 ]
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Programming Language :: Python :: 3",
     "Intended Audience :: Developers",
     "Topic :: Security",
-    "License :: OSI Approved :: Apache Software License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
 ]
 dependencies = [
     "httpx>=0.28.1",
@@ -47,7 +52,7 @@ Changelog = "https://github.com/axiomatics/axiomatics-ai-sdk-python/blob/main/CH
 #
 # Upper bounds cap a dependency below the next major (or, before 1.0, the next minor) we
 # haven't tested: the SDK reaches into these frameworks' APIs, so a fresh install must not pull
-# in one that moved them (fastmcp 4 / mcp 2 did).
+# in one that moved them.
 langchain-agents = [
     "langchain>=1.2.15",
 ]
@@ -61,20 +66,21 @@ deepagents = [
 jwt = [
     "pyjwt[crypto]>=2.15.1",
 ]
+# LangChain's MCP client (`langchain.mcp`, which replaced the archived langchain-mcp-adapters).
 langchain-mcp = [
-    "langchain>=1.2.15",
-    "langchain-mcp-adapters",
+    "langchain[mcp]>=1.4",
 ]
 rag = [
     "langchain>=1.2.15",
-    "langchain-community",
+    "langchain-classic>=1.0.7",
+    "langchain-community<0.5",
 ]
 fastmcp = [
-    "fastmcp>=3.4.10,<4",
+    "fastmcp>=4.2,<5",
     "pyjwt[crypto]>=2.15.1",
 ]
 tool-decorator = [
-    "fastmcp>=3.4.10,<4",
+    "fastmcp>=4.2,<5",
     "pyjwt[crypto]>=2.15.1",
 ]
 # A2A wire enforcement (A2AClientAuthZ / A2AAuthZMiddleware) imports no a2a-sdk at runtime —
@@ -88,7 +94,7 @@ a2a = [
 # the MCP proxy routes, pyjwt for JWT identity. A2A routes reuse the pure-ASGI middleware
 # (no a2a-sdk at runtime). httpx comes from the core deps.
 gateway = [
-    "fastmcp>=3.4.10,<4",
+    "fastmcp>=4.2,<5",
     "pyjwt[crypto]>=2.15.1",
     "starlette>=0.37.0",
 ]
@@ -102,16 +108,20 @@ strands = [
 # Claude Agent SDK authorization. The adapter returns SDK types (PermissionResultDeny,
 # HookMatcher), so it imports claude_agent_sdk at runtime — hence a dedicated extra.
 claude-agent-sdk = [
-    "claude-agent-sdk>=0.2.0",
+    "claude-agent-sdk>=0.2.0,<0.3",
 ]
 # LLM content enforcement (Feature 1): LLMAttributeEnricher classifies content into ADS
 # attributes via litellm. Provider-agnostic (hosted models, or local ollama for privacy).
 llm-enrichment = [
-    "litellm>=1.103.0",
+    "litellm>=1.108.33",
+]
+# OpenTelemetryHook: a span per decision. Only the API; the app brings the SDK and exporter.
+otel = [
+    "opentelemetry-api>=1.27",
 ]
 # Every integration extra.
 all = [
-    "axiomatics-ai-sdk[langchain-agents,deepagents,jwt,langchain-mcp,rag,fastmcp,tool-decorator,a2a,gateway,strands,claude-agent-sdk,llm-enrichment]",
+    "axiomatics-ai-sdk[langchain-agents,deepagents,jwt,langchain-mcp,rag,fastmcp,tool-decorator,a2a,gateway,strands,claude-agent-sdk,llm-enrichment,otel]",
 ]
 
 # For working on the SDK, not for installing it (PEP 735): `uv sync` installs both groups.
@@ -154,7 +164,7 @@ constraint-dependencies = [
     "cryptography>=50.0.0",
     "gitpython>=3.1.59",
     "h2>=4.4.1",
-    "langgraph-checkpoint>=4.1.1",
+    "langgraph-checkpoint>=4.4.1",
     "langsmith>=0.8.18",
     "pillow>=12.3.0",
     "pyasn1>=0.6.4",

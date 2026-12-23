@@ -28,7 +28,7 @@ code.
   `Route(forward_authorization=True)`. A token is for the service it was issued to (AIMS §10.8).
 - **Tokens stay out of the model.** The SDK reads tokens from HTTP headers only and never logs
   them. Don't pass a token in a prompt, a tool argument, or any state the model can read.
-- **PDP credentials and request bodies stay out of logs.** `PDPConnection`'s `headers`, `auth`,
+- **PDP credentials and request bodies stay out of logs.** `PdpConnection`'s `headers`, `auth`,
   `cert` and `http_client` are left out of its `repr`, and the PDP client's DEBUG log names the
   URL, status and latency only — never a request body, which carries the subject's claims. The
   [hooks](hooks.md) `on_pdp_request` / `on_pdp_response` see the bodies when you opt in.
@@ -42,9 +42,15 @@ path. This is deliberate (a bare config is legitimate on the `a2a`, `tool_decora
 retrieval-only paths) but it means a typo in the enforcement dict silently turns a point off.
 Log `config.summary()` at start-up, and check `config.enforces(point)` in a test.
 
+**Shadow mode enforces nothing.** `mode="shadow"` (globally or on one `Enforcer`) asks the
+PDP and logs, but lets every call, prompt, answer and record through, and runs no obligation
+handler. It is for trying a policy, not for production; a warning at construction and
+`config.summary()` (`shadow:<points>`) name the shadowed points
+([Shadow mode](configuration.md#shadow-mode)).
+
 ## `fail_open`
 
-`PDPConnection(fail_open=False)` (the default) treats a PDP that is unreachable, times out, or
+`PdpConnection(fail_open=False)` (the default) treats a PDP that is unreachable, times out, or
 returns NotApplicable / Indeterminate as a Deny. `fail_open=True` treats all of those as Permit.
 It is an availability switch: under it, a PDP outage means every tool is visible, every call
 runs, every record is returned, and every retrieval is unfiltered. Use it only where an outage
@@ -147,35 +153,35 @@ to avoid it.
 - **Claude Agent SDK** — post-invocation rewrites a tool's output for MCP tools; the CLI expects
   its own output shape for built-in tools (`Read`, `Bash`, ...), so don't rely on
   post-invocation filtering there.
-- **`@protected_tool` (can leak)** — a tool that returns a JSON string, a tuple, a pydantic
-  model or a dataclass is passed through unfiltered (`ColumnMaskStrategy` included); return a
-  list or a dict.
-- **Input guard and conversation history (can leak)** — `BEFORE_MODEL` checks the latest user
-  message only (LangChain, Strands, Google ADK). A blocked prompt stays in the conversation
-  history (checkpointed thread, agent messages, ADK session), so a later, harmless prompt sends
-  it to the model with the rest of the history; and with several user messages in one input,
-  only the last is checked. Start a new thread after a block, and send one user message per
-  turn. Content guards are probabilistic anyway ([above](#content-guards-are-probabilistic)).
+- **`@protected_tool` (can leak)** — a tool that returns a JSON string is passed through
+  unfiltered (`ColumnMaskStrategy` included); return a list, a dict, a pydantic model or a
+  dataclass.
+- **Input guard and an OpenAI Agents `Session`** — the guardrail checks the run's whole input,
+  history included, and the SDK saves a blocked input to the session, so every later run of that
+  session is blocked too until you remove the item (`session.pop_item()`). LangChain, Strands and
+  Google ADK show the model a placeholder instead
+  ([Content guards](content-guards.md#every-new-user-message-and-blocked-prompts-in-the-history)).
 - **Content next to the data under the default `fail_open` (can leak)** — post-invocation
   filters the data it can read; a block next to it that it can't read (plain text, an image, an
   embedded resource that restates the records) is reported and returned unfiltered under the
   default `on_unrecognized_output="fail_open"`. Set `"fail_closed"` on the `AFTER_TOOL`
   `Enforcer` to withhold it ([Post-invocation](post-invocation.md)).
-- **Record filtering of nested records (can leak)** — `RecordFilterStrategy` treats a dict that
-  holds a list of objects as a container: it filters the list and keeps the dict's own fields
-  without asking the PDP. A single record with a nested list (`{"name": ..., "ssn": ...,
-  "visits": [...]}`) therefore comes back whole. Return such records inside a list
-  (`[{"name": ..., "visits": [...]}]`), where each is decided as a record, or use
-  `ColumnMaskStrategy`.
+- **Record filtering of nested records (can leak)** — by default `RecordFilterStrategy` finds
+  the records from the result's shape: a dict that holds a list of objects is a container, so
+  it filters the list and keeps the dict's own fields without asking the PDP. A single record
+  with a nested list (`{"name": ..., "ssn": ..., "visits": [...]}`) therefore comes back whole.
+  Say where the records are with `RecordFilterStrategy(records_key=...)`: `""` for "the result
+  is the record (or a list of records)", or a dotted path such as `"data.results"`
+  ([Post-invocation](post-invocation.md)).
 - **Human approval: who resumes, and across processes (can leak)** — an answer is tied to the
   arguments the human saw and an OpenAI approval runs its tool once, but only within the process
   that paused the call; a checkpoint or `RunState` edited and resumed in another process is not
   checked against what was shown. Which caller resumes a paused run is not checked either (call
   ids aren't unique across callers): let only the user a run was paused for resume it, and keep
   resume state where callers can't change it.
-- **FastMCP elicitation approves on the client's word (can leak)** — with no `approver`
-  configured, FastMCP asks the MCP client by elicitation, so the client that made the call
-  answers for it; a headless or agent client can approve its own calls. Configure an `approver`
+- **FastMCP approval on the client's word (can leak)** — with no `approver` configured, FastMCP
+  asks the MCP client (by elicitation, or an `InputRequiredResult` on MCP 2026-07-28), so the
+  client that made the call answers for it; a headless or agent client can approve its own calls. Configure an `approver`
   on the server where a human must decide.
 - **A2A client guard** — `A2AClientAuthZ` authorizes JSON-RPC calls only; a client that uses the
   HTTP+JSON (REST) transport sends them unchecked. Configure the a2a-sdk client for JSON-RPC.

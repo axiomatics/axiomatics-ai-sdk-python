@@ -29,6 +29,7 @@ Combine the extras for the integrations you use (`[a,b]`):
 | `strands` | Strands agents |
 | `claude-agent-sdk` | Claude Agent SDK |
 | `llm-enrichment` | LLM content guards (pulls in `litellm`) |
+| `otel` | `OpenTelemetryHook`: a span per decision (pulls in `opentelemetry-api`) |
 | `jwt` | Decoding or verifying bearer tokens yourself (`DefaultServerContextProvider`, `AgentIdentityContextProvider`, `verify_access_token`); the server-side extras above include it |
 | `all` | Every extra above |
 
@@ -49,9 +50,9 @@ defaults, its [endpoints](configuration.md#endpoints).
 Check connectivity before wiring anything:
 
 ```python
-from axiomatics_ai import AuthZConfig, PDPConnection
+from axiomatics_ai import AuthZConfig, PdpConnection
 
-config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"))
+config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"))
 
 health = config.check_connection()          # GET <base_url><endpoints.health>; never raises
 if not health:
@@ -70,7 +71,7 @@ The LangChain path is the shortest complete example. `create_authorized_agent` w
 ```python
 from langchain.tools import tool
 from langchain_litellm import ChatLiteLLM
-from axiomatics_ai import AuthZConfig, PDPConnection, create_authorized_agent, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, create_authorized_agent, standard_tool_enforcement
 
 @tool
 def search_docs(query: str) -> str:
@@ -86,7 +87,7 @@ agent = create_authorized_agent(
     model=ChatLiteLLM(model="openai/gpt-5.6-luna"),   # any LiteLLM model string
     tools=[search_docs, send_email],
     config=AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),   # tool visibility + invocation + post-invocation
     ),
 )

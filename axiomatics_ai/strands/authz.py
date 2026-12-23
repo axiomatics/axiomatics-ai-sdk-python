@@ -46,7 +46,13 @@ from strands.interventions import Deny, InterventionHandler, Proceed, Transform
 from strands.interventions.registry import InterventionRegistry
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint
+from axiomatics_ai.core.config import (
+    BLOCKED_PROMPT_PLACEHOLDER,
+    AuthZConfig,
+    DefaultClientContextProvider,
+    EnforcementPoint,
+    require_config,
+)
 from axiomatics_ai.core.enforcement import (
     authorized_tool_invocation,
     authorized_tools,
@@ -56,6 +62,7 @@ from axiomatics_ai.core.enforcement import (
 )
 from axiomatics_ai.core.pdp import ApprovalDecision
 from axiomatics_ai.core.post_invocation import PostInvocationContext
+from axiomatics_ai.core.tool_definitions import definition_attribute, definition_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +95,18 @@ def _registry_tool_names(agent: Any) -> list[str]:
     return names
 
 
+def _registry_definitions(agent: Any) -> list[tuple[str, str | None, Any]]:
+    """Every registered tool's name, description and input schema (from its ``tool_spec``)."""
+    reg = getattr(agent, "tool_registry", None)
+    tools = {**(getattr(reg, "registry", {}) or {}), **(getattr(reg, "dynamic_tools", {}) or {})}
+    return [_tool_definition(name, tool) for name, tool in tools.items()]
+
+
+def _tool_definition(name: str, tool: Any) -> tuple[str, str | None, Any]:
+    spec = getattr(tool, "tool_spec", None) or {}
+    return name, spec.get("description"), (spec.get("inputSchema") or {}).get("json")
+
+
 def _blocks_text(content: Any) -> str:
     return "".join(b.get("text", "") for b in (content or []) if isinstance(b, dict) and "text" in b)
 
@@ -112,22 +131,44 @@ def _strands_user_messages(event: Any) -> list[str]:
     return texts
 
 
-def _strands_user_prompt(event: Any) -> str | None:
-    """Get the latest user prompt from a BeforeModelCallEvent, or None.
+def _new_user_messages(event: Any) -> list[dict]:
+    """The user messages since the last other message, oldest first.
 
-    None when the last message is not a fresh user turn (e.g. a tool-result continuation).
+    Empty when the last message is not a fresh user turn (e.g. a tool-result continuation).
     """
-    messages = getattr(getattr(event, "agent", None), "messages", None) or []
-    if not messages:
-        return None
-    last = messages[-1]
-    if not isinstance(last, dict) or last.get("role") != "user":
-        return None
-    content = last.get("content") or []
-    if any(isinstance(b, dict) and "toolResult" in b for b in content):
-        return None  # tool-result continuation, not a new user prompt
-    text = _blocks_text(content).strip()
+    new: list[dict] = []
+    for message in reversed(getattr(getattr(event, "agent", None), "messages", None) or []):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            break
+        if any(isinstance(b, dict) and "toolResult" in b for b in message.get("content") or []):
+            break  # tool-result continuation, not a new user prompt
+        new.append(message)
+    return new[::-1]
+
+
+def _strands_user_prompt(event: Any) -> str | None:
+    """Get the user's new text from a BeforeModelCallEvent (every new user message), or None."""
+    texts = [_blocks_text(m.get("content")).strip() for m in _new_user_messages(event)]
+    text = "\n\n".join(t for t in texts if t)
     return text or None
+
+
+def _redact_blocked_prompt(event: Any) -> None:
+    """Replace the blocked user messages' text with a placeholder, in the agent and its session.
+
+    A denied model call leaves them in ``agent.messages``; without this, the model would read
+    them on the user's next turn.
+    """
+    agent = getattr(event, "agent", None)
+    session_manager = getattr(agent, "_session_manager", None)  # Strands has no public accessor
+    for message in _new_user_messages(event):
+        others = [b for b in message.get("content") or [] if not (isinstance(b, dict) and "text" in b)]
+        message["content"] = [{"text": BLOCKED_PROMPT_PLACEHOLDER}, *others]
+        if session_manager is not None:
+            try:
+                session_manager.redact_latest_message(message, agent)
+            except Exception:
+                logger.exception("Could not redact a blocked prompt in the Strands session")
 
 
 def _strands_final_answer(event: Any) -> str | None:
@@ -205,13 +246,13 @@ class _StrandsAuthZ:
         return guard_content(
             config=self.config, pdp=self._ads, cache=self._cache, provider=self._provider,
             surface=self._SURFACE, point=point, content=content, run_context=self._context(event),
-            agent_name=_agent_name(event),
+            acting_agent=_agent_name(event),
         )
 
     def _resolve(self, ctx: dict[str, Any], event: Any):
         return resolve_authz_context(
             self._provider, ctx,
-            agent_name=_agent_name(event), agent_attribute=self.config.attribute_names.acting_agent,
+            acting_agent=_agent_name(event), agent_attribute=self.config.attribute_names.acting_agent,
         )
 
     # ── visibility (before_model_call) ──────────────────────────────────────────
@@ -237,6 +278,10 @@ class _StrandsAuthZ:
             action=action,
             tool_names=tool_names,
             environment=resolved.environment,
+            definition_hashes=(
+                definition_hashes(_registry_definitions(agent))
+                if self.config.attribute_names.tool_definition_hash else None
+            ),
         )
 
         self._permitted = set(permitted)
@@ -272,6 +317,9 @@ class _StrandsAuthZ:
             tool_name, ctx, args=args,
             resource_name_attribute=self.config.attribute_names.tool,
         )
+        selected = getattr(event, "selected_tool", None)
+        if selected is not None:
+            resource = {**resource, **definition_attribute(self.config, *_tool_definition(tool_name, selected))}
 
         def decide(approval: ApprovalDecision | None = None):
             return authorized_tool_invocation(
@@ -324,7 +372,7 @@ class _StrandsAuthZ:
         """
         result = getattr(event, "result", None)
         post_enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if post_enforcer is None or post_enforcer.strategy is None:
+        if post_enforcer is None:
             return None
         if _is_agent_tool(getattr(event, "selected_tool", None)):
             # The wrapped agent is authorized too (authorized_strands_agent walks into it): its
@@ -335,6 +383,8 @@ class _StrandsAuthZ:
         resolved = self._resolve(ctx, event)
         tool_use = getattr(event, "tool_use", None) or {}
         tool_name = tool_use.get("name", "")
+        if not post_enforcer.processes_output(tool_name):
+            return None
         args = tool_use.get("input", {}) or {}
         action_name = post_enforcer.action_overrides.get(tool_name, post_enforcer.action_name)
         action = self._provider.get_action(action_name, ctx)
@@ -390,6 +440,7 @@ class _AuthzInterventionHandler(InterventionHandler):
             if prompt is not None:
                 result = self._engine.guard_model_io(EnforcementPoint.BEFORE_MODEL, prompt, event)
                 if result.is_block:
+                    _redact_blocked_prompt(event)
                     return Deny(reason=result.reason)
         if self._config.enforces(EnforcementPoint.TOOL_VISIBILITY):
             self._engine.before_model(event)
@@ -454,7 +505,7 @@ def _install_visibility_filter(agent: Any, engine: _StrandsAuthZ) -> None:
     reg._ads_visibility_wrapped = True
 
 
-def authorized_strands_agent(agent: Any, config: AuthZConfig | None = None):
+def authorized_strands_agent(agent: Any, config: AuthZConfig):
     """Attach authorization to a Strands ``Agent`` and the agents it uses as tools, and return it.
 
     Registers one intervention handler on the agent's existing hook registry (handlers already
@@ -473,12 +524,12 @@ def authorized_strands_agent(agent: Any, config: AuthZConfig | None = None):
 
     Args:
         agent (Agent): The Strands agent.
-        config (AuthZConfig, optional): What to enforce and where the PDP is.
+        config (AuthZConfig): What to enforce and where the PDP is.
 
     Returns:
         Agent: ``agent``, with the handler registered.
     """
-    config = config or AuthZConfig()
+    config = require_config(config, "authorized_strands_agent")
     for each in _agent_tree(agent):
         if not getattr(each, _AUTHORIZED_FLAG, False):
             _attach(each, config)

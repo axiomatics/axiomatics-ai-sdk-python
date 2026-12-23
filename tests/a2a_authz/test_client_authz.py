@@ -26,6 +26,7 @@ def _client(authz: A2AClientAuthZ, calls: list[httpx.Request]) -> httpx.Client:
 
 
 def _authz(fake: FakePdp, **kwargs) -> A2AClientAuthZ:
+    kwargs.setdefault("config", AuthZConfig())
     authz = A2AClientAuthZ(context={"username": "alice", "tenant_id": "acme"}, **kwargs)
     authz._ads = fake  # inject fake ADS (bypass the real build)
     return authz
@@ -48,8 +49,9 @@ def test_deny_blocks_before_the_send():
     fake = FakePdp(permit=False)
     calls: list[httpx.Request] = []
     client = _client(_authz(fake), calls)
+    content = jsonrpc("message/send", params_v03())
     with pytest.raises(A2AAuthorizationError):
-        client.post(URL, content=jsonrpc("message/send", params_v03()))
+        client.post(URL, content=content)
     assert calls == []              # request never left
 
 
@@ -60,8 +62,9 @@ def test_version_agnostic_deny(params_fn):
     fake = FakePdp(permit=False)
     calls: list[httpx.Request] = []
     client = _client(_authz(fake), calls)
+    content = jsonrpc(method, params_fn())
     with pytest.raises(A2AAuthorizationError):
-        client.post(URL, content=jsonrpc(method, params_fn()))
+        client.post(URL, content=content)
     assert calls == []
 
 
@@ -120,7 +123,7 @@ def test_context_source_is_resolved_per_request():
     """Per-invocation identity: the callable is re-evaluated on each send."""
     fake = FakePdp(permit=True)
     users = iter(["alice", "bob"])
-    authz = A2AClientAuthZ(context_source=lambda: {"username": next(users)})
+    authz = A2AClientAuthZ(AuthZConfig(), context_source=lambda: {"username": next(users)})
     authz._ads = fake
     calls: list[httpx.Request] = []
     client = httpx.Client(
@@ -150,10 +153,12 @@ def test_async_client_checks_off_the_event_loop():
     async def run():
         loop_thread = threading.current_thread()
         client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})), auth=_authz(fake))
+        content = jsonrpc("message/send", params_v03())
         with pytest.raises(A2AAuthorizationError):
-            await client.post(URL, content=jsonrpc("message/send", params_v03()))
+            await client.post(URL, content=content)
         await client.aclose()
         return loop_thread
 
     loop_thread = asyncio.run(run())
-    assert threads and threads[0] is not loop_thread
+    assert threads
+    assert threads[0] is not loop_thread

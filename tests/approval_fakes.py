@@ -4,7 +4,7 @@ until the approval attribute is set, and a decision recorder.
 """
 from __future__ import annotations
 
-from axiomatics_ai import AuthzHook
+from axiomatics_ai import AuthZHook
 from axiomatics_ai.core.pdp import Advice, Decision, PdpDecision
 
 ASK = PdpDecision(Decision.DENY, advice=(Advice("require-approval", {"reason": "Payments over 100 need approval"}),))
@@ -24,7 +24,7 @@ class ApprovalPdp:
         return PERMIT if environment.get("approval_granted") is True else self.first
 
 
-class DecisionRecorder(AuthzHook):
+class DecisionRecorder(AuthZHook):
     def __init__(self):
         self.events = []
 

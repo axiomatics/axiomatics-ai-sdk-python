@@ -38,7 +38,7 @@ set_tracing_disabled(True)  # tracing would post to OpenAI's platform regardless
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.openai_agents import authorized_openai_agent
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 MCP_URL = os.getenv("MCP_URL", "http://127.0.0.1:9330/mcp")
 # The Agents SDK sends the model id verbatim to the OpenAI-compatible endpoint, so strip any
@@ -58,7 +58,7 @@ def build_agent(mcp_server) -> Agent:
     # THE one-line integration — all three enforcement points (defaults are all True).
     return authorized_openai_agent(
         agent,
-        AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
+        AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
     )
 
 

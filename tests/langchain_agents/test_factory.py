@@ -35,7 +35,8 @@ class _Other(AgentMiddleware):
 
 def test_chain_prepends_our_middleware_when_none_given():
     chain = _authz_middleware_chain(CONFIG, None)
-    assert len(chain) == 1 and isinstance(chain[0], LangChainAgentAuthZMiddleware)
+    assert len(chain) == 1
+    assert isinstance(chain[0], LangChainAgentAuthZMiddleware)
 
 
 def test_chain_ours_is_outermost_then_caller_middleware():
@@ -67,8 +68,10 @@ def test_create_authorized_agent_injects_and_forwards(monkeypatch):
     agent = create_authorized_agent(model="M", tools=["T"], config=CONFIG, middleware=[other], system_prompt="hi")
     assert agent == "AGENT"
     mw = seen["kwargs"]["middleware"]
-    assert isinstance(mw[0], LangChainAgentAuthZMiddleware) and mw[1] is other
-    assert seen["kwargs"]["model"] == "M" and seen["kwargs"]["tools"] == ["T"]  # forwarded verbatim
+    assert isinstance(mw[0], LangChainAgentAuthZMiddleware)
+    assert mw[1] is other
+    assert seen["kwargs"]["model"] == "M"
+    assert seen["kwargs"]["tools"] == ["T"]  # forwarded verbatim
     assert seen["kwargs"]["system_prompt"] == "hi"                              # arbitrary kwargs pass through
 
 

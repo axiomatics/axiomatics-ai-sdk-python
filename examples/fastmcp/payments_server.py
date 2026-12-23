@@ -42,11 +42,11 @@ from axiomatics_ai import (
     AuthZConfig,
     Claim,
     JwtVerification,
-    PDPConnection,
+    PdpConnection,
     RarMapping,
     standard_tool_enforcement,
 )
-from axiomatics_ai.fastmcp import to_authorized_fastmcp_server
+from axiomatics_ai.fastmcp import authorized_fastmcp_server
 
 ISSUER = os.getenv("ISSUER_URL", "http://127.0.0.1:9400")          # your identity provider
 AUDIENCE = os.getenv("PAYMENTS_AUDIENCE", "https://pay-mcp.example.com")  # this server
@@ -73,7 +73,7 @@ def pay_invoice(invoice_id: str, amount: float, creditor: str) -> str:
 
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+    connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
     # Visibility + invocation. (Post-invocation would filter list_invoices' records, which is
     # not what this example is about.)
     enforcement=standard_tool_enforcement(post_invocation=False),
@@ -86,7 +86,7 @@ config = AuthZConfig(
     ),
     hooks=[AuditLogHook()],   # one JSON audit record per decision on the "axiomatics_ai.audit" logger
 )
-to_authorized_fastmcp_server(mcp, config)
+authorized_fastmcp_server(mcp, config)
 
 
 if __name__ == "__main__":

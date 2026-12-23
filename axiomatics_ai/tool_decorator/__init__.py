@@ -4,7 +4,6 @@ Call ``configure_authz_decorator`` once at start-up, then decorate tools whose r
 strategy should filter or mask.
 """
 from axiomatics_ai._extras import requires_extra
-from axiomatics_ai.core.post_invocation import PostInvocationContext
 
 with requires_extra("tool-decorator", "axiomatics_ai.tool_decorator"):
     from axiomatics_ai.tool_decorator.decorator import (
@@ -13,7 +12,6 @@ with requires_extra("tool-decorator", "axiomatics_ai.tool_decorator"):
     )
 
 __all__ = [
-    "PostInvocationContext",
     "configure_authz_decorator",
     "protected_tool",
 ]

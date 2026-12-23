@@ -2,7 +2,7 @@
 Client-side ADS authorization for a Claude Agent SDK agent that consumes MCP tools.
 
 The Claude Agent SDK has no Agent object — you pass a ClaudeAgentOptions to query().
-`authorized_claude_options(options, config, identity=...)` returns a copy with ADS enforcement wired
+`authorized_claude_options(options, config, context=...)` returns a copy with ADS enforcement wired
 into the options:
   - tool invocation   — a PreToolUse hook blocks a disallowed call before it runs (ARG-LEVEL)
   - post-invocation   — a PostToolUse hook filters records the caller may not read
@@ -46,7 +46,7 @@ from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ClaudeSDKClie
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.claude_agent import authorized_claude_options
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 MCP_URL = os.getenv("MCP_URL", "http://127.0.0.1:9340/mcp")
 # Routed through OpenRouter, so strip any litellm-style "openrouter/" prefix (no-op if absent).
@@ -60,8 +60,8 @@ async def ask_as(user: str, question: str) -> str:
     # The PreToolUse hook from authorized_claude_options decides every MCP call: the policy's
     # Permit allows it (no allowed_tools needed), its Deny blocks it whatever the mode says.
     base = ClaudeAgentOptions(model=MODEL, system_prompt=SYSTEM, mcp_servers=MCP, max_turns=6)
-    options = authorized_claude_options(base, AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
-                                 identity={"username": user})
+    options = authorized_claude_options(base, AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()),
+                                 context={"username": user})
     parts: list[str] = []
     async with ClaudeSDKClient(options=options) as client:
         await client.query(question)

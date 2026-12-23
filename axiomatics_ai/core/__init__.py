@@ -1,21 +1,22 @@
 """The core: configuration, the PDP client, enforcement, identity, hooks and presets.
 
-Everything here is framework-independent; the adapters build on it. The public names are
-also exported from the top-level ``axiomatics_ai`` package.
+Everything here is framework-independent; the adapters build on it. Every name in ``__all__``
+is also exported from the top-level ``axiomatics_ai`` package.
 """
 from axiomatics_ai.core.config import (
     AuthZConfig,
+    default_resource,
     DefaultServerContextProvider,
     DefaultClientContextProvider,
     ContextProvider,
     EnforcementPoint,
     Enforcer,
-    PDPConnection,
+    PdpConnection,
     AttributeNames,
     RetrievalConfig,
     standard_tool_enforcement,
 )
-from axiomatics_ai.core.authorizer import Authorizer
+from axiomatics_ai.core.authorizer import AuthorizationResult, Authorizer
 from axiomatics_ai.core.authz_helpers import decode_bearer_jwt_unverified
 from axiomatics_ai.core.pdp import (
     Advice,
@@ -24,6 +25,7 @@ from axiomatics_ai.core.pdp import (
     ApprovalRequest,
     Decision,
     HealthCheckResult,
+    OAuthClientCredentials,
     Obligation,
     ObligationContext,
     ObligationsAndAdviceConfig,
@@ -31,13 +33,13 @@ from axiomatics_ai.core.pdp import (
     PdpDecision,
     PdpEndpoints,
     PdpRequestError,
+    PermittedNames,
 )
-from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
+from axiomatics_ai.core.cache import AuthZDecisionCache
 from axiomatics_ai.core.post_invocation import (
     PostInvocationContext,
     PostInvocationStrategy,
 )
-from axiomatics_ai.core.enforcement import EnforcementAction, EnforcementResult
 from axiomatics_ai.core.llm_enrichment import (
     EnricherSpec,
     EnrichmentOutcome,
@@ -48,6 +50,7 @@ from axiomatics_ai.core.presets import (
     RecordFilterStrategy,
     intent_enricher,
     pii_enricher,
+    indirect_injection_enricher,
     prompt_injection_enricher,
     toxicity_enricher,
 )
@@ -55,20 +58,21 @@ from axiomatics_ai.core.hooks import (
     PdpRequestEvent,
     PdpResponseEvent,
     AuditLogHook,
-    AuthzHook,
+    AuthZHook,
     DecisionEvent,
     EnrichmentEvent,
-    HookDispatcher,
     InvalidationEvent,
     LoggingHook,
     verify_audit_trail,
 )
+from axiomatics_ai.core.otel import OpenTelemetryHook
 from axiomatics_ai.core.shared_signals import SignalRejected, SsfReceiver
 from axiomatics_ai.core.client_metadata import ClientIdMetadata
 from axiomatics_ai.core.identity import (
     AgentIdentityAttributes,
     AgentIdentityContextProvider,
     Claim,
+    ClaimMap,
     JwtVerification,
     RarMapping,
     TokenVerificationError,
@@ -85,10 +89,12 @@ __all__ = [
     "AttributeNames",
     "AuditLogHook",
     "AuthZConfig",
+    "AuthZDecisionCache",
+    "AuthZHook",
+    "AuthorizationResult",
     "Authorizer",
-    "AuthzDecisionCacheWithTTL",
-    "AuthzHook",
     "Claim",
+    "ClaimMap",
     "ClientIdMetadata",
     "ColumnMaskStrategy",
     "ContextProvider",
@@ -96,29 +102,29 @@ __all__ = [
     "DecisionEvent",
     "DefaultClientContextProvider",
     "DefaultServerContextProvider",
-    "EnforcementAction",
     "EnforcementPoint",
-    "EnforcementResult",
     "Enforcer",
     "EnricherSpec",
     "EnrichmentEvent",
     "EnrichmentOutcome",
     "HealthCheckResult",
-    "HookDispatcher",
     "InvalidationEvent",
     "JwtVerification",
     "LLMAttributeEnricher",
     "LoggingHook",
+    "OAuthClientCredentials",
     "Obligation",
     "ObligationContext",
     "ObligationsAndAdviceConfig",
-    "PDPConnection",
+    "OpenTelemetryHook",
     "PdpClient",
+    "PdpConnection",
     "PdpDecision",
     "PdpEndpoints",
     "PdpRequestError",
     "PdpRequestEvent",
     "PdpResponseEvent",
+    "PermittedNames",
     "PostInvocationContext",
     "PostInvocationStrategy",
     "RarMapping",
@@ -128,6 +134,8 @@ __all__ = [
     "SsfReceiver",
     "TokenVerificationError",
     "decode_bearer_jwt_unverified",
+    "default_resource",
+    "indirect_injection_enricher",
     "intent_enricher",
     "pii_enricher",
     "prompt_injection_enricher",

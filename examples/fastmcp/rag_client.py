@@ -28,7 +28,8 @@ import jwt
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
 load_dotenv()
 
@@ -48,16 +49,8 @@ _BOB_JWT = jwt.encode(  # nosemgrep: jwt-python-hardcoded-secret — demo identi
 
 async def run_for_user(username: str, jwt_token: str, question: str) -> None:
     print(f"\n── {username} ──────────────────────────────────────────")
-    client = MultiServerMCPClient(
-        {
-            "axio-rag": {
-                "transport": "streamable_http",
-                "url": _SERVER_URL,
-                "headers": {"Authorization": f"Bearer {jwt_token}"},
-            }
-        }
-    )
-    tools = await client.get_tools()  # includes search_documentation, filtered server-side
+    server = StreamableHttpTransport(_SERVER_URL, headers={"Authorization": f"Bearer {jwt_token}"})
+    tools = await MCPAdapter(server).list_tools()  # includes search_documentation, filtered server-side
 
     kwargs: dict = {"model": _LLM_MODEL}
     if _LLM_API_BASE:

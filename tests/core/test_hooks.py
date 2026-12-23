@@ -16,7 +16,7 @@ import httpx
 import pytest
 
 from axiomatics_ai.core.pdp import PdpClient, PdpRequestError
-from axiomatics_ai.core.config import AuthZConfig
+from axiomatics_ai.core.config import AttributeNames, AuthZConfig
 from axiomatics_ai.core.enforcement import (
     apply_post_invocation,
     authorized_call,
@@ -26,7 +26,7 @@ from axiomatics_ai.core.enforcement import (
 )
 from axiomatics_ai.core.hooks import (
     AuditLogHook,
-    AuthzHook,
+    AuthZHook,
     DecisionEvent,
     HookDispatcher,
     InvalidationEvent,
@@ -34,11 +34,11 @@ from axiomatics_ai.core.hooks import (
     verify_audit_trail,
 )
 from axiomatics_ai.core.post_invocation import PostInvocationContext
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 from tests.pdp_fakes import patch_pdp_http, FakePdpBase
 
 
-class RecordingHook(AuthzHook):
+class RecordingHook(AuthZHook):
     def __init__(self) -> None:
         self.requests = []
         self.responses = []
@@ -118,7 +118,7 @@ class TestExceptionIsolation:
     def test_raising_hook_does_not_break_enforcement(self, monkeypatch):
         patch_pdp_http(monkeypatch, "post", lambda *a, **k: _ok_response("Permit"))
 
-        class BoomHook(AuthzHook):
+        class BoomHook(AuthZHook):
             def on_pdp_request(self, event):
                 raise RuntimeError("boom")
             def on_pdp_response(self, event):
@@ -137,7 +137,7 @@ class TestCorrelation:
     def test_helper_groups_its_own_events(self, monkeypatch):
         patch_pdp_http(monkeypatch, "post", lambda *a, **k: _ok_response("Permit"))
         hook = RecordingHook()
-        config = AuthZConfig(connection=PDPConnection(base_url="http://ads", cache_ttl_seconds=0), hooks=[hook])
+        config = AuthZConfig(connection=PdpConnection(base_url="http://ads", cache_ttl_seconds=0), hooks=[hook])
         ads = config.build_pdp_client()
 
         authorized_call(
@@ -146,12 +146,13 @@ class TestCorrelation:
         )
         # Transport (request+response) and the decision share one non-None correlation id.
         cids = {e.correlation_id for e in (hook.requests + hook.responses + hook.decisions)}
-        assert len(cids) == 1 and None not in cids
+        assert len(cids) == 1
+        assert None not in cids
 
     def test_outer_scope_groups_multiple_helpers(self, monkeypatch):
         patch_pdp_http(monkeypatch, "post", lambda *a, **k: _ok_response("Permit"))
         hook = RecordingHook()
-        config = AuthZConfig(connection=PDPConnection(base_url="http://ads", cache_ttl_seconds=0), hooks=[hook])
+        config = AuthZConfig(connection=PdpConnection(base_url="http://ads", cache_ttl_seconds=0), hooks=[hook])
         ads = config.build_pdp_client()
         dispatcher = config.build_hook_dispatcher()
 
@@ -162,7 +163,8 @@ class TestCorrelation:
                             subject={"u": "a"}, action={"name": "x"}, resource={"name": "r2"}, environment={})
         cids = {e.correlation_id for e in hook.decisions}
         assert len(hook.decisions) == 2
-        assert len(cids) == 1 and None not in cids  # reentrant: both reuse the outer id
+        assert len(cids) == 1
+        assert None not in cids  # reentrant: both reuse the outer id
 
 
 # ── Decision events + cache flag ─────────────────────────────────────────────────
@@ -177,7 +179,7 @@ class TestDecisionEvents:
         monkeypatch.setattr(PdpClient, "_authorize", counting_authorize)
 
         hook = RecordingHook()
-        config = AuthZConfig(connection=PDPConnection(base_url="http://ads"), hooks=[hook])  # caching on (default TTL)
+        config = AuthZConfig(connection=PdpConnection(base_url="http://ads"), hooks=[hook])  # caching on (default TTL)
         ads = config.build_pdp_client()
         cache = config.build_cache()
 
@@ -189,7 +191,7 @@ class TestDecisionEvents:
         assert calls["n"] == 1  # second call served from cache
         assert [d.decision for d in hook.decisions] == ["permit", "permit"]
         assert [d.cached for d in hook.decisions] == [False, True]
-        assert all(d.enforcement_point == "tool_invocation" and d.surface == "test" for d in hook.decisions)
+        assert all(d.enforcement_point == "before_tool" and d.surface == "test" for d in hook.decisions)
 
     def test_visibility_decision_detail(self, monkeypatch):
         def authorize(self, request, *, endpoint="/authorize"):
@@ -199,7 +201,7 @@ class TestDecisionEvents:
 
         hook = RecordingHook()
         config = AuthZConfig(
-            connection=PDPConnection(base_url="http://ads"),
+            connection=PdpConnection(base_url="http://ads"),
             enforcement=standard_tool_enforcement(),
             hooks=[hook],
         )
@@ -213,7 +215,8 @@ class TestDecisionEvents:
         (event,) = hook.decisions
         assert event.enforcement_point == "tool_visibility"
         assert event.decision == "partial"
-        assert event.detail == {"permitted": 1, "total": 2}
+        # "b" got no decision in the response, so fail_open (closed) decided it.
+        assert event.detail == {"permitted": 1, "total": 2, "results": {"a": "permit", "b": "deny"}, "answered": False}
 
 
 # ── Environment on decision events ──────────────────────────────────────────────
@@ -225,12 +228,12 @@ class _FakePdp(FakePdpBase):
     def check_permission(self, **kw):
         return True
 
-    def check_permission_batch(self, *, resource_names, **kw):
-        return set(resource_names)
+    def check_permission_batch(self, *, resources, **kw):
+        return set(resources)
 
 
 def _config(hook, **kw) -> AuthZConfig:
-    return AuthZConfig(connection=PDPConnection(base_url="http://ads"), hooks=[hook], **kw)
+    return AuthZConfig(connection=PdpConnection(base_url="http://ads"), hooks=[hook], **kw)
 
 
 class TestDecisionEnvironment:
@@ -295,7 +298,8 @@ class TestDecisionEnvironment:
             enrichers=[], content="hello", block_reason="blocked",
         )
         (event,) = hook.decisions
-        assert event.enforcement_point == "before_model" and event.environment == _ENV
+        assert event.enforcement_point == "before_model"
+        assert event.environment == _ENV
 
     def test_authorizer_single_and_batch(self):
         from axiomatics_ai import Authorizer
@@ -328,7 +332,7 @@ class TestDecisionEnvironment:
                 return {"session_id": "s1", "dropped": None}
 
         class Pdp:
-            def get_constraints(self, *, provided_attributes):
+            def partial_evaluation(self, *, provided_attributes):
                 return BET_PERMIT_ALL
 
         hook = RecordingHook()
@@ -352,26 +356,51 @@ class TestInvalidationEvents:
         (event,) = hook.invalidations
         assert isinstance(event, InvalidationEvent)
         assert (event.subject, event.removed, event.reason) == ({"user_id": "alice"}, 3, "revoked")
-        assert event.correlation_id is not None and event.timestamp > 0
+        assert event.correlation_id is not None
+        assert event.timestamp > 0
 
     def test_base_hook_ignores_invalidation(self):
-        HookDispatcher([AuthzHook()]).invalidation(subject={}, removed=0)  # no-op, must not raise
+        HookDispatcher([AuthZHook()]).invalidation(subject={}, removed=0)  # no-op, must not raise
 
     def test_logging_hook(self, caplog):
         with caplog.at_level(logging.INFO, logger="axiomatics_ai.hooks"):
             HookDispatcher([LoggingHook()]).invalidation(subject={}, removed=2, reason="risk")
         text = caplog.text
-        assert "Cache invalidation" in text and "ALL" in text and "removed=2" in text and "'risk'" in text
+        assert "Cache invalidation" in text
+        assert "ALL" in text
+        assert "removed=2" in text
+        assert "'risk'" in text
+
+    def test_logging_hook_keeps_the_subject_and_classified_text_to_debug(self, caplog):
+        from axiomatics_ai.core.hooks import EnrichmentEvent
+
+        hook = LoggingHook()
+        enrichment = EnrichmentEvent(point="before_model", enricher="pii", content="my card is 4111",
+                                     attributes={"pii": True}, available=True, latency_ms=1.0)
+        with caplog.at_level(logging.INFO, logger="axiomatics_ai.hooks"):
+            hook.on_decision(_decision_event())
+            hook.on_enrichment(enrichment)
+        assert "permit" in caplog.text
+        assert "pii" in caplog.text
+        assert "alice" not in caplog.text
+        assert "4111" not in caplog.text
+        caplog.clear()
+        with caplog.at_level(logging.DEBUG, logger="axiomatics_ai.hooks"):
+            hook.on_decision(_decision_event())
+            hook.on_enrichment(enrichment)
+        assert "alice" in caplog.text
+        assert "4111" in caplog.text
 
 
 # ── AuditLogHook ─────────────────────────────────────────────────────────────────
 
 def _decision_event(**kw) -> DecisionEvent:
     base = dict(
-        surface="fastmcp", enforcement_point="tool_invocation",
+        surface="fastmcp", enforcement_point="before_tool",
         subject={"user_id": "alice", "agent_id": "agent-1", "actor_id": "orch", "agent_name": "researcher", "scopes": ["read"]},
         action={"name": "tool_invocation"}, resource={"tool_name": "search"}, decision="permit",
         cached=True, detail={"k": 1}, correlation_id="cid-1", environment=_ENV, timestamp=0.0,
+        acting_agent="researcher",
     )
     base.update(kw)
     return DecisionEvent(**base)
@@ -402,16 +431,38 @@ class TestAuditLogHook:
             "event": "decision",
             "timestamp": "1970-01-01T00:00:00+00:00",
             "correlation_id": "cid-1",
-            "agent_id": "agent-1", "user_id": "alice", "actor_id": "orch", "agent_name": "researcher",
-            "surface": "fastmcp", "enforcement_point": "tool_invocation", "action": "tool_invocation",
-            "resource": {"tool_name": "search"}, "decision": "permit", "cached": True,
+            "agent_id": "agent-1", "user_id": "alice", "actor_id": "orch", "acting_agent": "researcher",
+            "surface": "fastmcp", "enforcement_point": "before_tool", "action": "tool_invocation",
+            "resource": {"tool_name": "search"}, "decision": "permit", "cached": True, "shadow": False, "duration_ms": None,
             "subject": {
                 "user_id": "alice", "agent_id": "agent-1", "actor_id": "orch", "agent_name": "researcher",
                 "scopes": ["read"],
             },
             "environment": _ENV, "detail": {"k": 1},
         }
-        assert "hash" not in record and "previous_hash" not in record
+        assert "hash" not in record
+        assert "previous_hash" not in record
+
+    def test_acting_agent_follows_the_configured_attribute_name(self):
+        # The dispatcher a config builds lifts attribute_names.acting_agent, whatever it is called.
+        records = []
+        config = AuthZConfig(
+            hooks=[AuditLogHook(records.append)], attribute_names=AttributeNames(acting_agent="sub_agent"),
+        )
+        config.build_hook_dispatcher().decision(
+            surface="s", enforcement_point="before_tool", subject={"user_id": "alice", "sub_agent": "researcher"},
+            action={}, resource="search", decision="permit",
+        )
+        assert records[0]["acting_agent"] == "researcher"
+
+    def test_no_acting_agent_attribute_means_none(self):
+        records = []
+        config = AuthZConfig(hooks=[AuditLogHook(records.append)], attribute_names=AttributeNames(acting_agent=None))
+        config.build_hook_dispatcher().decision(
+            surface="s", enforcement_point="before_tool", subject={"agent_name": "researcher"},
+            action={}, resource="search", decision="permit",
+        )
+        assert records[0]["acting_agent"] is None
 
     def test_custom_attribute_names_and_missing_values(self):
         records = []
@@ -504,7 +555,8 @@ class TestAuditLogHook:
         hook = AuditLogHook(records.append, hash_chain=True)
         for tool in ("a", "\ud800", "b"):
             hook.on_decision(_decision_event(resource={"tool_name": tool}))
-        assert [r["seq"] for r in records] == [1, 2, 3] and verify_audit_trail(records) == []
+        assert [r["seq"] for r in records] == [1, 2, 3]
+        assert verify_audit_trail(records) == []
 
     def test_forked_worker_starts_its_own_chain(self, monkeypatch):
         records = []
@@ -512,7 +564,8 @@ class TestAuditLogHook:
         hook.on_decision(_decision_event())
         monkeypatch.setattr("axiomatics_ai.core.hooks.os.getpid", lambda: -42)   # as after os.fork()
         hook.on_decision(_decision_event())
-        assert records[1]["chain_id"] != records[0]["chain_id"] and records[1]["seq"] == 1
+        assert records[1]["chain_id"] != records[0]["chain_id"]
+        assert records[1]["seq"] == 1
         assert verify_audit_trail(records) == []
 
     def test_verify_takes_json_lines_and_refuses_duplicate_keys(self):
@@ -530,16 +583,18 @@ class TestAuditLogHook:
 
     def test_wired_through_config_and_enforcement(self):
         records = []
-        config = AuthZConfig(connection=PDPConnection(base_url="http://ads"), hooks=[AuditLogHook(records.append)])
+        config = AuthZConfig(connection=PdpConnection(base_url="http://ads"), hooks=[AuditLogHook(records.append)])
         authorized_call(pdp=_FakePdp(), cache=None, config=config, surface="t",
                         subject={"user_id": "alice"}, action={"name": "inv"}, resource={"tool_name": "x"},
                         environment=_ENV)
         (record,) = records
-        assert record["user_id"] == "alice" and record["environment"] == _ENV and record["correlation_id"]
+        assert record["user_id"] == "alice"
+        assert record["environment"] == _ENV
+        assert record["correlation_id"]
 
 
 def test_tool_visibility_does_not_cache_a_fail_open_result():
-    from axiomatics_ai import AuthZConfig, PDPConnection
+    from axiomatics_ai import AuthZConfig, PdpConnection
     from axiomatics_ai.core.enforcement import authorized_tools
     from axiomatics_ai.core.pdp import PermittedNames
 
@@ -549,10 +604,10 @@ def test_tool_visibility_does_not_cache_a_fail_open_result():
         def check_permission_batch(self, **kw):
             calls.append(1)
             # first: PDP down, fail_open showed everything; then: the PDP is back
-            return PermittedNames.of(kw["resource_names"], answered=False) if len(calls) == 1 \
+            return PermittedNames.of(kw["resources"], answered=False) if len(calls) == 1 \
                 else PermittedNames.of([], answered=True)
 
-    config = AuthZConfig(connection=PDPConnection(fail_open=True))
+    config = AuthZConfig(connection=PdpConnection(fail_open=True))
     cache = config.build_cache()
     call = dict(pdp=Pdp(), cache=cache, config=config, surface="t", subject={"u": "a"},
                 action={"name": "v"}, tool_names=["send_email"], environment={})
@@ -560,3 +615,32 @@ def test_tool_visibility_does_not_cache_a_fail_open_result():
     assert authorized_tools(**call) == set()                # the PDP's real answer, not the cache
     assert authorized_tools(**call) == set()                # a real answer is cached
     assert len(calls) == 2
+
+
+def test_batch_detail_lists_each_result_and_marks_a_fail_open_answer():
+    from axiomatics_ai.core.enforcement import batch_detail
+    from axiomatics_ai.core.pdp import PermittedNames
+
+    answered = PermittedNames.of({"a"}, answered=True)
+    assert batch_detail(answered, ["a", "b"]) == {"permitted": 1, "total": 2, "results": {"a": "permit", "b": "deny"}}
+    fallback = PermittedNames.of({"a", "b"}, answered=False)
+    assert batch_detail(fallback, ["a", "b"])["answered"] is False
+    assert batch_detail({"a"}, ["a"]) == {"permitted": 1, "total": 1, "results": {"a": "permit"}}
+
+
+def test_a_batch_shares_one_correlation_id_with_its_transport_events(monkeypatch):
+    def authorize(self, request, *, endpoint="/authorize"):
+        self._dispatcher.pdp_request(endpoint=endpoint, url="http://ads" + endpoint, protocol="xacml", request=request)
+        return {"Response": [{"Decision": "Permit", "Category": [{"Attribute": [{"AttributeId": "tool_name", "Value": ["a"]}]}]}]}
+    monkeypatch.setattr(PdpClient, "_authorize", authorize)
+
+    hook = RecordingHook()
+    config = AuthZConfig(connection=PdpConnection(base_url="http://ads"), enforcement=standard_tool_enforcement(), hooks=[hook])
+    authorized_tools(
+        pdp=config.build_pdp_client(), cache=None, config=config, surface="test",
+        subject={"u": "a"}, action={"name": "vis"}, tool_names=["a"], environment={},
+    )
+    (request,) = hook.requests
+    (decision,) = hook.decisions
+    assert decision.correlation_id
+    assert request.correlation_id == decision.correlation_id

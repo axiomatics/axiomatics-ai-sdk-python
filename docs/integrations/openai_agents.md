@@ -13,11 +13,11 @@ attached. It does not wrap or subclass the agent. It imports no `agents` module;
 the SDK objects, so the SDK adds no dependency and you bring your own agent.
 
 ```python
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement, authorized_openai_agent
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement, authorized_openai_agent
 
 agent = authorized_openai_agent(
     Agent(name="pdp_agent", model=..., mcp_servers=[mcp_server]),
-    AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
+    AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
 )
 result = await Runner.run(agent, question, context={"username": "alice"})
 ```
@@ -43,7 +43,7 @@ Visibility is true and dynamic, and source-agnostic: `get_all_tools` yields nati
 `ShellTool`, `LocalShellTool`, `ApplyPatchTool` and `ComputerTool` run through the SDK's own
 executors; none goes through `on_invoke_tool`. With `BEFORE_TOOL` enforced, the policy decides
 them by name instead, once per turn, in one batched request with the `BEFORE_TOOL` action (the
-event's `enforcement_point` is `tool_invocation`): a tool the policy doesn't permit is removed
+event's `enforcement_point` is `before_tool`): a tool the policy doesn't permit is removed
 from the list. The policy sees the tool's name, not its arguments. Per-call checks for the
 tools that allow them (hosted MCP, shell, apply-patch, computer) are planned.
 

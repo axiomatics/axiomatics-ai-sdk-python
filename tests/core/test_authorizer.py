@@ -4,7 +4,7 @@ provider, decision cache, hooks, and fail_open — with no framework in between.
 """
 from __future__ import annotations
 
-from axiomatics_ai import Authorizer, AuthZConfig, AuthzHook, PDPConnection
+from axiomatics_ai import Authorizer, AuthZConfig, AuthZHook, PdpConnection
 from axiomatics_ai.core.config import DefaultClientContextProvider
 from axiomatics_ai.core.pdp import PdpClient
 from tests.pdp_fakes import patch_pdp_http, FakePdpBase
@@ -28,16 +28,16 @@ class FakePdp(FakePdpBase):
         self.calls.append({"kind": "batch", **kw})
         return set(self.batch)
 
-    def get_constraints(self, **kw):
+    def partial_evaluation(self, **kw):
         self.calls.append({"kind": "tree", **kw})
         return self.tree
 
-    def get_simplified_constraints(self, **kw):
+    def partial_evaluation_text(self, **kw):
         self.calls.append({"kind": "text", **kw})
         return self.text
 
 
-class Recorder(AuthzHook):
+class Recorder(AuthZHook):
     def __init__(self):
         self.decisions = []
 
@@ -46,7 +46,7 @@ class Recorder(AuthzHook):
 
 
 def _authorizer(config: AuthZConfig | None = None, **fake_kw) -> tuple[Authorizer, FakePdp]:
-    authz = Authorizer(config or AuthZConfig(connection=PDPConnection(base_url="http://pdp")))
+    authz = Authorizer(config or AuthZConfig(connection=PdpConnection(base_url="http://pdp")))
     fake = FakePdp(**fake_kw)
     authz.pdp = fake
     return authz, fake
@@ -98,10 +98,10 @@ class TestIsPermitted:
 
     def test_fail_open_comes_from_connection(self, monkeypatch):
         monkeypatch.setattr(PdpClient, "_authorize", lambda self, req, **kw: None)  # unreachable
-        assert Authorizer(AuthZConfig(connection=PDPConnection(fail_open=True))).is_permitted(
+        assert Authorizer(AuthZConfig(connection=PdpConnection(fail_open=True))).is_permitted(
             action="a", resource="r", context={"username": "alice"},
         ) is True
-        assert Authorizer(AuthZConfig(connection=PDPConnection(fail_open=False))).is_permitted(
+        assert Authorizer(AuthZConfig(connection=PdpConnection(fail_open=False))).is_permitted(
             action="a", resource="r", context={"username": "alice"},
         ) is False
 
@@ -113,11 +113,11 @@ class TestIsPermitted:
         assert len(fake.calls) == 1
         assert [e.cached for e in rec.decisions] == [False, True]
         assert rec.decisions[0].surface == "direct"
-        assert rec.decisions[0].enforcement_point == "a"
+        assert rec.decisions[0].enforcement_point == "direct"
         assert rec.decisions[0].decision == "permit"
 
     def test_cache_disabled_calls_every_time(self):
-        authz, fake = _authorizer(AuthZConfig(connection=PDPConnection(cache_ttl_seconds=0)))
+        authz, fake = _authorizer(AuthZConfig(connection=PdpConnection(cache_ttl_seconds=0)))
         for _ in range(3):
             authz.is_permitted(action="a", resource="r", context={"username": "alice"})
         assert len(fake.calls) == 3
@@ -150,17 +150,19 @@ class TestIsPermittedBatch:
         assert out == {"search_docs"}
         call = fake.calls[0]
         assert call["kind"] == "batch"
-        assert call["resource_names"] == ["search_docs", "send_email"]
-        assert call["resource_attr_id"] == "tool_name"
+        assert call["resources"] == ["search_docs", "send_email"]
+        assert call["resource_name_attribute"] == "tool_name"
         assert call["subject"] == {"username": "bob"}
         assert call["fail_open"] is False
         ev = rec.decisions[0]
-        assert (ev.decision, ev.detail) == ("partial", {"permitted": 1, "total": 2})
+        assert (ev.decision, ev.detail) == (
+            "partial", {"permitted": 1, "total": 2, "results": {"search_docs": "permit", "send_email": "deny"}},
+        )
 
     def test_batch_default_resource_name_attribute(self):
         authz, fake = _authorizer()
         authz.is_permitted_batch(action="v", resources=["a"], context={"username": "alice"})
-        assert fake.calls[0]["resource_attr_id"] == "resource_name"
+        assert fake.calls[0]["resource_name_attribute"] == "resource_name"
 
     def test_batch_is_cached_per_name_set(self):
         authz, fake = _authorizer(batch={"a"})
@@ -171,7 +173,7 @@ class TestIsPermittedBatch:
         assert len(fake.calls) == 2
 
     def test_fail_open_forwarded_to_batch(self):
-        authz, fake = _authorizer(AuthZConfig(connection=PDPConnection(fail_open=True)))
+        authz, fake = _authorizer(AuthZConfig(connection=PdpConnection(fail_open=True)))
         authz.is_permitted_batch(action="v", resources=["a"], context={"username": "alice"})
         assert fake.calls[0]["fail_open"] is True
 
@@ -250,9 +252,9 @@ def _in_context(fn):
 
 class TestDecisionCacheLifetime:
     def _cache(self, ttl=60):
-        from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
+        from axiomatics_ai.core.cache import AuthZDecisionCache
 
-        return AuthzDecisionCacheWithTTL(ttl=ttl, maxsize=100)
+        return AuthZDecisionCache(ttl=ttl, maxsize=100)
 
     def _lifetime(self, cache):
         (entry,) = cache._cache.values()
@@ -347,7 +349,7 @@ class TestDecisionCacheLifetime:
 
 class TestInvalidateDecisions:
     def test_reaches_every_cache_and_emits_hook(self):
-        class Rec(AuthzHook):
+        class Rec(AuthZHook):
             def __init__(self):
                 self.events = []
 
@@ -355,7 +357,7 @@ class TestInvalidateDecisions:
                 self.events.append(event)
 
         rec = Rec()
-        config = AuthZConfig(connection=PDPConnection(base_url="http://pdp"), hooks=[rec])
+        config = AuthZConfig(connection=PdpConnection(base_url="http://pdp"), hooks=[rec])
         a, b = config.build_cache(), config.build_cache()
         a.set({"user_id": "alice"}, {"name": "x"}, {}, {}, True)
         b.set({"user_id": "alice"}, {"name": "y"}, {}, {}, True)
@@ -371,7 +373,7 @@ class TestInvalidateDecisions:
     def test_caches_weakly_held(self):
         import gc
 
-        config = AuthZConfig(connection=PDPConnection(base_url="http://pdp"))
+        config = AuthZConfig(connection=PdpConnection(base_url="http://pdp"))
         config.build_cache()
         gc.collect()
         assert len(config._state.caches) == 0
@@ -397,3 +399,97 @@ def test_a_fail_open_batch_result_is_not_cached():
     authz.is_permitted_batch(**kw)
     authz.is_permitted_batch(**kw)
     assert len(calls) == 2          # asked again: nothing was cached
+
+
+# ── decide: the decision with its obligations and advice ─────────────────────────
+
+class _Response:
+    status_code = 200
+    text = ""
+    headers: dict = {}
+
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._body
+
+
+def _real_authorizer(monkeypatch, body, **config_kw) -> tuple[Authorizer, list]:
+    posts: list = []
+
+    def post(url, **kw):
+        posts.append(kw["json"])
+        return _Response(body)
+
+    patch_pdp_http(monkeypatch, "post", post)
+    return Authorizer(AuthZConfig(connection=PdpConnection(base_url="http://pdp"), **config_kw)), posts
+
+
+class TestDecide:
+    PERMIT_WITH_EXTRAS = {"Response": [{
+        "Decision": "Permit",
+        "Obligations": [{"Id": "watermark", "AttributeAssignment": [{"AttributeId": "text", "Value": "internal"}]}],
+        "AssociatedAdvice": [{"Id": "show-banner", "AttributeAssignment": [{"AttributeId": "msg", "Value": "hi"}]}],
+    }]}
+
+    def test_returns_the_decision_obligations_and_advice(self, monkeypatch):
+        from axiomatics_ai import Decision, ObligationsAndAdviceConfig
+        handled = []
+        authz, _ = _real_authorizer(
+            monkeypatch, self.PERMIT_WITH_EXTRAS,
+            obligations_and_advice=ObligationsAndAdviceConfig(handlers={"watermark": lambda o, c: handled.append(o.id)}),
+        )
+        result = authz.decide(action="read", resource="doc-1", context={"username": "alice"})
+        assert result.permitted
+        assert bool(result)
+        assert result.decision is Decision.PERMIT
+        assert [(o.id, o.attributes) for o in result.obligations] == [("watermark", {"text": "internal"})]
+        assert [(a.id, a.attributes) for a in result.advice] == [("show-banner", {"msg": "hi"})]
+        assert handled == ["watermark"]
+
+    def test_an_obligation_nobody_handles_turns_the_permit_into_a_deny(self, monkeypatch):
+        from axiomatics_ai import Decision
+        authz, _ = _real_authorizer(monkeypatch, self.PERMIT_WITH_EXTRAS)
+        result = authz.decide(action="read", resource="doc-1", context={"username": "alice"})
+        assert result.permitted is False
+        assert result.decision is Decision.PERMIT
+        assert result.obligations
+        assert result.detail  # the app can see why
+        assert authz.is_permitted(action="read", resource="doc-1", context={"username": "alice"}) is False
+
+    def test_an_unreachable_pdp_has_no_decision_and_follows_fail_open(self, monkeypatch):
+        def down(url, **kw):
+            raise ConnectionError("down")
+
+        patch_pdp_http(monkeypatch, "post", down)
+        config = AuthZConfig(connection=PdpConnection(base_url="http://pdp", fail_open=True, retries=0))
+        result = Authorizer(config).decide(action="read", resource="doc-1", context={"username": "alice"})
+        assert result.permitted is True
+        assert result.decision is None
+        assert result.obligations == ()
+
+    def test_no_subject_is_not_asked(self, monkeypatch):
+        authz, posts = _real_authorizer(monkeypatch, self.PERMIT_WITH_EXTRAS)
+        result = authz.decide(action="read", resource="doc-1", context={})
+        assert result.permitted is False
+        assert result.decision is None
+        assert posts == []
+
+    def test_the_event_is_a_direct_decision_and_the_cache_keeps_the_obligations(self, monkeypatch):
+        from axiomatics_ai import ObligationsAndAdviceConfig
+        rec = Recorder()
+        authz, posts = _real_authorizer(
+            monkeypatch, self.PERMIT_WITH_EXTRAS, hooks=[rec],
+            obligations_and_advice=ObligationsAndAdviceConfig(handlers={"watermark": None}),
+        )
+        first = authz.decide(action="read", resource="doc-1", context={"username": "alice"})
+        second = authz.decide(action="read", resource="doc-1", context={"username": "alice"})
+        assert len(posts) == 1
+        assert first == second
+        assert [(e.enforcement_point, e.decision, e.cached) for e in rec.decisions] == [
+            ("direct", "permit", False), ("direct", "permit", True),
+        ]

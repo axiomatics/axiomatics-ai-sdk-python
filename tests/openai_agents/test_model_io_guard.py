@@ -65,7 +65,8 @@ def test_input_text_from_items_concatenates_user_text():
 
 
 def test_input_text_empty():
-    assert _input_text([]) == "" and _input_text(None) == ""
+    assert _input_text([]) == ""
+    assert _input_text(None) == ""
 
 
 def test_output_text():
@@ -109,4 +110,5 @@ def test_after_model_tripwires_on_flagged_answer(stub):
 def test_empty_content_is_allowed_without_calling_ads(stub):
     # No user text → allow, and ADS/LLM are never consulted.
     out = _run_guard(_agent(EnforcementPoint.BEFORE_MODEL).input_guardrails[0], [])
-    assert out.tripwire_triggered is False and out.output_info["reason"] is None
+    assert out.tripwire_triggered is False
+    assert out.output_info["reason"] is None

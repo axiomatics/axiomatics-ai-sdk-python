@@ -94,7 +94,8 @@ def test_approved_runs_the_tool_after_a_second_pdp_check(pdp):
     recorder = DecisionRecorder()
     agent, ran = _agent(recorder=recorder)
     _, result = _run_and_answer(agent, "approve")
-    assert ran == ["INV-43"] and result.final_output == "done"
+    assert ran == ["INV-43"]
+    assert result.final_output == "done"
     assert pdp.environments[-1] == {"approval_granted": True}
     assert recorder.decisions[-2:] == ["approved", "permit"]
 
@@ -111,7 +112,8 @@ def test_rejected_is_logged_and_the_tool_never_runs(pdp):
 def test_an_approver_answers_without_pausing(pdp):
     agent, ran = _agent(approver=lambda r: ApprovalDecision(True))
     interruptions, _ = _run_and_answer(agent, None)
-    assert interruptions == [] and ran == ["INV-43"]
+    assert interruptions == []
+    assert ran == ["INV-43"]
 
 
 def test_the_tools_own_needs_approval_is_kept(monkeypatch):
@@ -119,7 +121,8 @@ def test_the_tools_own_needs_approval_is_kept(monkeypatch):
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call", ApprovalPdp(first=PERMIT))
     agent, ran = _agent(needs_approval=True)
     interruptions, _ = _run_and_answer(agent, None)
-    assert [i.tool_name for i in interruptions] == ["pay_invoice"] and ran == []
+    assert [i.tool_name for i in interruptions] == ["pay_invoice"]
+    assert ran == []
 
 
 def test_an_ordinary_call_is_logged_once_and_runs_handlers_once(monkeypatch):

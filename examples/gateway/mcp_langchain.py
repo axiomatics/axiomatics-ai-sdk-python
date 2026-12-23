@@ -34,7 +34,8 @@ import jwt
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
 load_dotenv()
 
@@ -48,10 +49,7 @@ def bearer(username: str) -> dict[str, str]:
 async def run_as(user: str) -> None:
     # Per user: point the MCP client at the GATEWAY with this caller's JWT, load the
     # (already-filtered) tools, and build an agent around them.
-    client = MultiServerMCPClient({
-        "acme": {"url": f"{GATEWAY}/tools/", "transport": "streamable_http", "headers": bearer(user)},
-    })
-    tools = await client.get_tools()
+    tools = await MCPAdapter(StreamableHttpTransport(f"{GATEWAY}/tools/", headers=bearer(user))).list_tools()
     print(f"[{user}] tools visible via gateway: {sorted(t.name for t in tools)}")
 
     agent = create_agent(model=ChatLiteLLM(model=os.getenv("LLM_MODEL")), tools=tools)

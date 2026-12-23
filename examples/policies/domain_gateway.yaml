@@ -8,9 +8,12 @@ metadata:
       alice may send to billing-agent (any skill); bob may not (unless skill=refund).
     Policy 2 — tool_visibility (MCP route /tools):
       alice sees all tools; bob sees only search_docs.
+    Policy 3 — before_model (LLM route /llm):
+      alice may use the model; bob may not.
 
     Subject attribute:  username
-    Resource attributes: agent_name, method, skill (A2A); tool_name (MCP visibility).
+    Resource attributes: agent_name, method, skill (A2A); tool_name (MCP visibility);
+    model_name, api, stream (LLM).
 
 attributes:
   username:
@@ -37,6 +40,18 @@ attributes:
     xacmlId: tool_name
     category: Resource
     datatype: string
+  model_name:
+    xacmlId: model_name
+    category: Resource
+    datatype: string
+  api:
+    xacmlId: api
+    category: Resource
+    datatype: string
+  stream:
+    xacmlId: stream
+    category: Resource
+    datatype: boolean
 
 policy:
   mainPolicyId: 'http://example.com/axiomatics/examples/Gateway'
@@ -140,6 +155,31 @@ policy:
                           <xacml3:AttributeDesignator MustBePresent="false"
                               Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"
                               AttributeId="tool_name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                      </xacml3:Match>
+                  </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+              </xacml3:Rule>
+          </xacml3:Policy>
+
+          <!-- Policy 3: model access on the LLM route (/llm) -->
+          <xacml3:Policy Version="1.0"
+          RuleCombiningAlgId="urn:oasis:names:tc:xacml:1.0:rule-combining-algorithm:first-applicable"
+          PolicyId="http://example.com/axiomatics/examples/Gateway/LLM">
+              <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                  <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                      <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">before_model</xacml3:AttributeValue>
+                      <xacml3:AttributeDesignator MustBePresent="false"
+                          Category="urn:oasis:names:tc:xacml:3.0:attribute-category:action"
+                          AttributeId="name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                  </xacml3:Match>
+              </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+
+              <xacml3:Rule RuleId="alice-can-use-models" Effect="Permit">
+                  <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                      <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                          <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">alice</xacml3:AttributeValue>
+                          <xacml3:AttributeDesignator MustBePresent="false"
+                              Category="urn:oasis:names:tc:xacml:1.0:subject-category:access-subject"
+                              AttributeId="username" DataType="http://www.w3.org/2001/XMLSchema#string"/>
                       </xacml3:Match>
                   </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
               </xacml3:Rule>

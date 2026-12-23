@@ -12,6 +12,7 @@ This module is the source of truth for parsing ADS CAQ output and intentionally 
 IR nodes::
 
     {"cmp": <op>, "key": <k>, "value": <v>}   # leaf comparison
+    {"cmp": "in", "key": <k>, "value": [...]}  # membership: equal to one of the values
     {"and": [<node>, ...]}                      # conjunction
     {"or":  [<node>, ...]}                      # disjunction
 
@@ -192,10 +193,9 @@ def _build_comparison_node(op: str, key: str, values: list):
     if len(values) == 1:
         return {"cmp": op, "key": key, "value": values[0]}
     if op == "eq":
-        # Membership ``attr in (a, b, ...)`` → OR of equals. We deliberately avoid an ``in``
-        # operator: not every store's translator supports it (e.g. Chroma rejects IN),
-        # whereas eq+or is universal.
-        return {"or": [{"cmp": "eq", "key": key, "value": v} for v in values]}
+        # Membership ``attr in (a, b, ...)``. A renderer whose store has no IN writes it as
+        # an OR of equals (``expand_in``).
+        return {"cmp": "in", "key": key, "value": list(values)}
     # Several values under an ordering operator cannot be expressed as one comparison.
     return _UNKNOWN
 
@@ -296,7 +296,27 @@ def _negate(result):
         return {"or": [_negate(k) for k in result["and"]]}
     if "or" in result:
         return {"and": [_negate(k) for k in result["or"]]}
+    if result["cmp"] == "in":
+        return _negate(expand_in(result))
     return {**result, "cmp": _NEGATED_CMP[result["cmp"]]}
+
+
+def expand_in(node: dict) -> dict:
+    """Rewrite every ``in`` leaf of an IR tree as an OR of equals, for a store without IN.
+
+    Args:
+        node (dict): An IR tree.
+
+    Returns:
+        dict: The same tree with no ``in`` leaf.
+    """
+    if "and" in node or "or" in node:
+        op = "and" if "and" in node else "or"
+        return {op: [expand_in(kid) for kid in node[op]]}
+    if node["cmp"] != "in":
+        return node
+    leaves = [{"cmp": "eq", "key": node["key"], "value": v} for v in node["value"]]
+    return leaves[0] if len(leaves) == 1 else {"or": leaves}
 
 
 def _resolve_size_guards(results: list, *, op: str) -> list:

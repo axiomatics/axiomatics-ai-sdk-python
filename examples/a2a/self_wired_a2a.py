@@ -29,7 +29,7 @@ from a2a.utils import new_agent_text_message
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.a2a import A2AAuthorizationError, A2AAuthZMiddleware, A2AClientAuthZ
 from axiomatics_ai.core.config import DefaultServerContextProvider
-from axiomatics_ai import PDPConnection
+from axiomatics_ai import PdpConnection
 
 AGENT_URL = "http://billing"  # virtual host for the in-process ASGI transport
 
@@ -68,7 +68,7 @@ def build_server_app(ads_url: str):
     # THE server-side one-liner — enforce on every inbound message/send.
     app.add_middleware(
         A2AAuthZMiddleware,
-        config=AuthZConfig(connection=PDPConnection(base_url=ads_url), context_provider=HeaderProvider()),
+        config=AuthZConfig(connection=PdpConnection(base_url=ads_url), context_provider=HeaderProvider()),
         agent_name="billing-agent",
     )
     return app
@@ -109,7 +109,7 @@ async def main():
 
     print("\n=== CLIENT-side enforcement (A2AClientAuthZ) ===")
     bob_authz = A2AClientAuthZ(
-        AuthZConfig(connection=PDPConnection(base_url=ads_url)), context={"username": "bob"}, agent_name="billing-agent"
+        AuthZConfig(connection=PdpConnection(base_url=ads_url)), context={"username": "bob"}, agent_name="billing-agent"
     )
     print("bob's own client blocks the disallowed send before it leaves:")
     try:

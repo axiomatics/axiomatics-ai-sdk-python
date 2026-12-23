@@ -261,8 +261,8 @@ class TestClientBoolPaths:
         seen = []
         client = PdpClient("http://pdp", obligations=ObligationsAndAdviceConfig(handlers={"log": lambda o, c: seen.append(c.resource)}))
         permitted = client.check_permission_batch(
-            subject={"user": "alice"}, action={}, resource_names=["a", "b", "c"], environment={},
-            resource_attr_id="tool_name", resource_extra_attrs=[{}, {}, {"doc": 3}],
+            subject={"user": "alice"}, action={}, resources=["a", "b", "c"], environment={},
+            resource_name_attribute="tool_name", resource_extra_attrs=[{}, {}, {"doc": 3}],
         )
         assert permitted == {"a", "c"}
         assert seen == [{"tool_name": "c", "doc": 3}]
@@ -339,11 +339,9 @@ class TestSeveralApprovals:
         assert len(_resolve(decision, approval_possible=True).approval) == 2
 
     def test_handler_for_an_approval_id_is_rejected(self):
+        approval = ApprovalConfig(obligation_or_advice_ids={"require-approval", "four-eyes"})
         with pytest.raises(ValueError, match="approval ids"):
-            ObligationsAndAdviceConfig(
-                handlers={"four-eyes": None},
-                approval=ApprovalConfig(obligation_or_advice_ids={"require-approval", "four-eyes"}),
-            )
+            ObligationsAndAdviceConfig(handlers={"four-eyes": None}, approval=approval)
 
     @pytest.mark.parametrize(("ttls", "expected"), [
         (["300", "60"], 60.0), (["300", None], None), ([None], None), (["30"], 30.0),

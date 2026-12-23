@@ -16,10 +16,13 @@ attributes instead of forwarding every raw claim:
 - ``agent_id``: ``client_id``, the agent (AIMS §10.3)
 - ``actor_id``: the current actor, the outermost ``act.sub`` (RFC 8693 §4.1; earlier actors
   are informational only and are logged, never sent)
-- ``scopes``, ``acr``, ``amr``, ``auth_time``, and ``transaction_id`` (``txn``) in the
-  environment
+- ``scopes``, ``acr``, ``amr`` and ``auth_time`` in the subject, and ``transaction_id``
+  (``txn``) in the environment
 
-Extra claims are mapped explicitly by dotted path (``claims={"realm_access.roles": "roles"}``),
+Identity providers put some of these elsewhere (Entra's user is ``oid`` and its client
+``azp``; Okta's user is ``uid`` and its client ``cid``): a ``ClaimMap`` says where, and
+``ClaimMap.entra()``, ``.okta()`` and ``.keycloak()`` are ready-made. Extra claims are mapped
+explicitly by dotted path (``claims={"realm_access.roles": "roles"}``),
 and an OAuth Rich Authorization Request grant (RFC 9396 ``authorization_details``) can be
 mapped with ``RarMapping``. Only mapped values reach the PDP, which keeps the request valid
 (no objects) and usable over AuthZEN (only declared attributes). ``preview()`` shows what a
@@ -293,6 +296,120 @@ class AgentIdentityAttributes:
     transaction_id: str | None = "transaction_id"  # environment
 
 
+def _default_user_present(claims: dict, agent_id: Any) -> bool:
+    """RFC 9068: ``sub`` is a user unless it is the client itself (Client Credentials)."""
+    sub = claims.get("sub")
+    return bool(sub) and sub != agent_id
+
+
+def _entra_user_present(claims: dict, agent_id: Any) -> bool:
+    """Entra: delegated tokens carry ``scp``; app-only tokens carry ``roles`` and no ``scp``."""
+    return bool(claims.get("scp")) and claims.get("idtyp") != "app"
+
+
+def _okta_user_present(claims: dict, agent_id: Any) -> bool:
+    """Okta: ``uid`` is set only when a user signed in."""
+    return bool(claims.get("uid"))
+
+
+def _keycloak_user_present(claims: dict, agent_id: Any) -> bool:
+    """Keycloak: a client's service account is a user named ``service-account-<client>``."""
+    name = claims.get("preferred_username")
+    return bool(claims.get("sub")) and not (isinstance(name, str) and name.startswith("service-account-"))
+
+
+@dataclass(frozen=True)
+class ClaimMap:
+    """Where an identity provider puts the standard claims, and which extra ones to map.
+
+    The defaults follow RFC 9068. Use a preset for a provider that differs:
+    ``ClaimMap.entra()``, ``ClaimMap.okta()``, ``ClaimMap.keycloak()``.
+
+    Attributes:
+        user_id (str): The claim (a dotted path) that names the user.
+        agent_id (tuple[str, ...]): The claims that name the client (the agent), first present
+            wins.
+        scopes (tuple[str, ...]): The claims holding the scopes, first present wins; a
+            space-separated string is split.
+        claims (dict[str, str | Claim]): Extra claims to map by dotted path, e.g. roles. The
+            provider's own ``claims=`` are added to these and win on the same path.
+        user_present (Callable[[dict, Any], bool]): Whether the token has a user, from the
+            claims and the agent id; without one, ``user_id`` is not sent (a Client
+            Credentials token names only the client).
+    """
+
+    user_id: str = "sub"
+    agent_id: tuple[str, ...] = ("client_id",)
+    scopes: tuple[str, ...] = ("scope", "scp")
+    claims: dict[str, str | Claim] = field(default_factory=dict)
+    user_present: Callable[[dict, Any], bool] = _default_user_present
+
+    @classmethod
+    def entra(cls) -> ClaimMap:
+        """Microsoft Entra ID (v2 access tokens).
+
+        The user is ``oid``, the client ``azp`` (``appid`` in v1 tokens), the scopes ``scp``;
+        app roles go to ``roles`` and the tenant to ``tenant_id``. A token without ``scp`` is
+        app-only: no user.
+
+        Returns:
+            ClaimMap: The mapping.
+        """
+        return cls(
+            user_id="oid", agent_id=("azp", "appid"), scopes=("scp",),
+            claims={"roles": "roles", "tid": "tenant_id"}, user_present=_entra_user_present,
+        )
+
+    @classmethod
+    def okta(cls) -> ClaimMap:
+        """Okta (custom authorization servers).
+
+        The user is ``uid``, the client ``cid``, the scopes ``scp``; a ``groups`` claim (add it
+        to the authorization server) goes to ``groups``. A token without ``uid`` has no user.
+
+        Returns:
+            ClaimMap: The mapping.
+        """
+        return cls(
+            user_id="uid", agent_id=("cid",), scopes=("scp",),
+            claims={"groups": "groups"}, user_present=_okta_user_present,
+        )
+
+    @classmethod
+    def keycloak(cls, client_roles_of: str | None = None) -> ClaimMap:
+        """Keycloak.
+
+        The user is ``sub``, the client ``azp``, the scopes ``scope``; realm roles go to
+        ``roles``. A service account (``preferred_username`` ``service-account-…``) is no user.
+
+        Args:
+            client_roles_of (str, optional): A client whose roles to send as ``client_roles``
+                (from ``resource_access.<client>.roles``).
+
+        Returns:
+            ClaimMap: The mapping.
+        """
+        claims: dict[str, str | Claim] = {"realm_access.roles": "roles"}
+        if client_roles_of:
+            claims[f"resource_access.{client_roles_of}.roles"] = "client_roles"
+        return cls(
+            user_id="sub", agent_id=("azp", "client_id"), scopes=("scope",),
+            claims=claims, user_present=_keycloak_user_present,
+        )
+
+    def agent(self, claims: dict) -> Any:
+        """The agent id in ``claims``: the first of ``agent_id`` present.
+
+        Args:
+            claims (dict): Verified claims.
+
+        Returns:
+            Any: The value, or None.
+        """
+        return next((value for value in (_resolve_path(claims, path)[1] for path in self.agent_id)
+                     if value is not None), None)
+
+
 @dataclass(frozen=True)
 class RarMapping:
     """Map one approved OAuth Rich Authorization Request entry (RFC 9396) to attributes.
@@ -444,6 +561,8 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
             again. Only use it when something trustworthy did verify them.
         claims (dict[str, str | Claim], optional): Extra claims to map, by dotted path, e.g.
             ``{"realm_access.roles": "roles"}``.
+        claim_map (ClaimMap, optional): Where the identity provider puts the standard claims,
+            e.g. ``ClaimMap.entra()``; RFC 9068's places by default.
         rar (RarMapping, optional): Map an approved Rich Authorization Request grant.
         attributes (AgentIdentityAttributes, optional): The attribute ids the standard claims
             are sent as.
@@ -466,6 +585,7 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
         token_from: Callable[[Any], str | None] | None = None,
         claims_from: Callable[[Any], dict | None] | None = None,
         claims: dict[str, str | Claim] | None = None,
+        claim_map: ClaimMap | None = None,
         rar: RarMapping | None = None,
         attributes: AgentIdentityAttributes | None = None,
         extra_subject: Callable[[dict], dict[str, Any]] | None = None,
@@ -483,7 +603,9 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
         self.verification = verification
         self.token_from = token_from or _bearer_token
         self.claims_from = claims_from
-        self.claims = {path: (m if isinstance(m, Claim) else Claim(m)) for path, m in (claims or {}).items()}
+        self.claim_map = claim_map or ClaimMap()
+        mapped = {**self.claim_map.claims, **(claims or {})}
+        self.claims = {path: (m if isinstance(m, Claim) else Claim(m)) for path, m in mapped.items()}
         self.rar = rar
         self.attributes = attributes or AgentIdentityAttributes()
         self.extra_subject = extra_subject
@@ -509,7 +631,7 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
             raise ValueError("for_audience() needs verification=; with claims_from= the audience was checked upstream")
         return type(self)(
             self.verification.with_audience(audience), token_from=self.token_from,
-            claims=dict(self.claims), rar=self.rar, attributes=self.attributes,
+            claims=dict(self.claims), claim_map=self.claim_map, rar=self.rar, attributes=self.attributes,
             extra_subject=self.extra_subject, client_metadata=self.client_metadata,
         )
 
@@ -566,10 +688,11 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
         return self.preview(claims).environment
 
     def is_user_present(self, claims: dict) -> bool:
-        """Whether ``sub`` is a user rather than the client itself.
+        """Whether the token has a user, rather than naming only the client.
 
-        With Client Credentials the client is its own subject, so ``sub == client_id`` means no
-        user. Override for an identity provider that marks this differently.
+        With Client Credentials the client is its own subject, so by default
+        ``sub == client_id`` means no user. ``ClaimMap.user_present`` decides; the presets know
+        how their identity provider marks it.
 
         Args:
             claims (dict): Verified claims.
@@ -577,8 +700,7 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
         Returns:
             bool: True when a user is present.
         """
-        sub = claims.get("sub")
-        return bool(sub) and sub != claims.get("client_id")
+        return self.claim_map.user_present(claims, self.claim_map.agent(claims))
 
     def preview(self, claims: dict) -> IdentityPreview:
         """Show what a claim set turns into, without verifying or calling the PDP.
@@ -599,17 +721,18 @@ class AgentIdentityContextProvider(DefaultServerContextProvider):
             if name is not None and value is not None:
                 target[name] = value
 
-        put(subject, names.user_id, claims.get("sub") if self.is_user_present(claims) else None)
-        put(subject, names.agent_id, claims.get("client_id"))
+        cmap = self.claim_map
+        put(subject, names.user_id, _resolve_path(claims, cmap.user_id)[1] if self.is_user_present(claims) else None)
+        put(subject, names.agent_id, cmap.agent(claims))
         put(subject, names.actor_id, self._current_actor(claims))
-        scope = claims.get("scope", claims.get("scp"))
+        scope = next((claims[k] for k in cmap.scopes if claims.get(k) is not None), None)
         put(subject, names.scopes, scope.split() if isinstance(scope, str) else scope)
         put(subject, names.acr, claims.get("acr"))
         put(subject, names.amr, claims.get("amr"))
         put(subject, names.auth_time, claims.get("auth_time"))
         put(environment, names.transaction_id, claims.get("txn"))
         if self.client_metadata is not None:
-            subject.update(self.client_metadata.attributes(claims.get("client_id")))
+            subject.update(self.client_metadata.attributes(cmap.agent(claims)))
         _map_claims(claims, self.claims, subject, dropped)
         if self.rar is not None:
             location = self.verification.audiences[0] if self.verification is not None else ""

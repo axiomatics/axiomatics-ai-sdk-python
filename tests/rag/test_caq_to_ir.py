@@ -91,7 +91,7 @@ def test_public_or_department_and_level():
     ]}
 
 
-def test_membership_multiple_values_becomes_or_of_equals():
+def test_membership_multiple_values_becomes_in():
     bet = {"apply": {"function": "anyOfAny", "arguments": [
         {"functionElement": {"name": "equal"}},
         {"attributeDesignator": {"attributeName": "resource.region"}},
@@ -101,9 +101,34 @@ def test_membership_multiple_values_becomes_or_of_equals():
         ]}},
     ]}}
     result = caq_to_ir(bet)
-    assert result.tree == {"or": [
-        {"cmp": "eq", "key": "region", "value": "eu"},
-        {"cmp": "eq", "key": "region", "value": "us"},
+    assert result.tree == {"cmp": "in", "key": "region", "value": ["eu", "us"]}
+
+
+def test_not_membership_becomes_and_of_not_equals():
+    member = {"apply": {"function": "anyOfAny", "arguments": [
+        {"functionElement": {"name": "equal"}},
+        {"attributeDesignator": {"attributeName": "resource.region"}},
+        {"apply": {"function": "list", "arguments": [
+            {"constant": {"value": "eu", "type": "string"}},
+            {"constant": {"value": "us", "type": "string"}},
+        ]}},
+    ]}}
+    result = caq_to_ir({"apply": {"function": "not", "arguments": [member]}})
+    assert result.tree == {"and": [
+        {"cmp": "ne", "key": "region", "value": "eu"},
+        {"cmp": "ne", "key": "region", "value": "us"},
+    ]}
+
+
+def test_expand_in_rewrites_every_in_leaf():
+    from axiomatics_ai.rag.caq_to_ir import expand_in
+
+    tree = {"and": [{"cmp": "in", "key": "r", "value": ["a", "b"]}, {"cmp": "in", "key": "s", "value": ["x"]},
+                    {"cmp": "le", "key": "level", "value": 2}]}
+    assert expand_in(tree) == {"and": [
+        {"or": [{"cmp": "eq", "key": "r", "value": "a"}, {"cmp": "eq", "key": "r", "value": "b"}]},
+        {"cmp": "eq", "key": "s", "value": "x"},
+        {"cmp": "le", "key": "level", "value": 2},
     ]}
 
 
@@ -161,7 +186,8 @@ def test_or_true_short_circuits_over_untranslatable():
               _bag_eq_designator("resource.department", "department"))
     result = caq_to_ir(bet)
     assert result.untranslatable is False
-    assert result.tree is None and result.deny_all is False
+    assert result.tree is None
+    assert result.deny_all is False
 
 
 def test_and_false_short_circuits_over_untranslatable():
@@ -302,7 +328,8 @@ _UNRECOGNISED = [
 @pytest.mark.parametrize("node", _UNRECOGNISED)
 def test_unrecognised_node_is_untranslatable(node):
     result = caq_to_ir(node)
-    assert result.untranslatable is True and result.tree is None
+    assert result.untranslatable is True
+    assert result.tree is None
 
 
 @pytest.mark.parametrize("node", [n for n in _UNRECOGNISED if n.id != "bare-size-guard"])
@@ -326,7 +353,8 @@ def test_size_guard_inside_an_or_is_untranslatable():
 def test_size_is_not_read_as_the_attribute():
     # ``size(tags) > 0`` is not ``tags > 0``.
     result = caq_to_ir(_apply("greaterThan", _size("resource.tags"), _int("0")))
-    assert result.tree is None and result.untranslatable is True
+    assert result.tree is None
+    assert result.untranslatable is True
 
 
 # ── not ───────────────────────────────────────────────────────────────────────────

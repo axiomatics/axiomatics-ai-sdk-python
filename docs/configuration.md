@@ -8,13 +8,13 @@ path does not use are ignored.
 
 ```python
 from axiomatics_ai import (
-    AuthZConfig, PDPConnection, PdpEndpoints, RetrievalConfig,
+    AuthZConfig, PdpConnection, PdpEndpoints, RetrievalConfig,
     EnforcementPoint, Enforcer, standard_tool_enforcement, AttributeNames,
 )
 
 AuthZConfig(
     # How to reach the PDP and cache its decisions.
-    connection=PDPConnection(
+    connection=PdpConnection(
         base_url="http://localhost:8080",
         timeout=10.0,                        # HTTP timeout, seconds
         protocol="xacml",                    # "xacml" (default) or "authzen" — see "Protocols"
@@ -27,6 +27,9 @@ AuthZConfig(
         verify=True,                         # False, a CA bundle path, or an ssl.SSLContext
         cert=None,                           # client certificate for mTLS: path or (cert, key)
         http_client=None,                    # your own httpx.Client instead of the four above
+        oauth=None,                          # OAuthClientCredentials(...) — a bearer token for the PDP
+        retries=2,                           # resend after a connection error, timeout, 5xx or 429
+        retry_backoff_seconds=0.2,           # first wait; doubles each retry (at most 2 s)
     ),
 
     # Decision-based enforcement points → their Enforcer. A point that is present is enforced;
@@ -65,7 +68,14 @@ AuthZConfig(
         agent="agent_name",          # resource: A2A invocation
         mcp_server="mcp_server",     # resource: the MCP server of a Claude Agent SDK tool
         acting_agent="agent_name",   # subject: the agent or sub-agent making the call; None: off
+        tool_definition_hash=None,   # resource: the hash of a tool's definition; None: off — see below
+        skill="skill_name",          # resource: the deepagents skill a file tool call reads
+        model="model_name",          # resource: the model on the gateway's LLM route
     ),
+
+    # "enforce" (default) or "shadow": ask the PDP and log every decision, enforce none — see
+    # "Shadow mode". An Enforcer's (or RetrievalConfig's) own mode overrides it.
+    mode="enforce",
 )
 ```
 
@@ -77,45 +87,105 @@ including an enricher placed at a point it is not meant for (see
 [Content guards](content-guards.md#configure)).
 
 `Enforcer` fields: `action_name`; `enrichers` (LLM enrichers, run at `BEFORE_MODEL`,
-`AFTER_MODEL`, and `BEFORE_TOOL` only) with `on_unavailable` (`"fail_closed"` default, or
-`"fail_open"`) and `block_message`; `strategy`, `action_overrides`, and `on_unrecognized_output`
-(`"fail_open"` default, or `"fail_closed"`; see [Post-invocation](post-invocation.md#output-the-strategy-cannot-inspect))
-(`AFTER_TOOL` only). Each
+`AFTER_MODEL`, `BEFORE_TOOL`, and `AFTER_TOOL` for the `guarded_tools`) with `on_unavailable`
+(`"fail_closed"` default, or `"fail_open"`) and `block_message`; `strategy`, `action_overrides`,
+`on_unrecognized_output` (`"fail_open"` default, or `"fail_closed"`; see
+[Post-invocation](post-invocation.md#output-the-strategy-cannot-inspect)), `guarded_tools` and
+`guard_max_chars` (see [Content guards](content-guards.md#tool-output-guards)) (`AFTER_TOOL`
+only); `mode` (`"enforce"`, `"shadow"`, or None to follow `AuthZConfig.mode`). Each
 enricher's `EnricherSpec` also takes `cache_ttl_seconds` / `cache_maxsize` (classification
 cache, off by default), `num_user_messages` (`BEFORE_TOOL` only), and `allowed_points`.
+
+## Shadow mode
+
+A new policy is safer to switch on after watching what it would do. With `mode="shadow"` (also
+called a dry-run or pass-through PEP), every point still asks the PDP and emits its decision
+event, but enforces nothing: tools stay visible, calls run, content passes, records come back
+unfiltered, retrieval searches everything. The events are marked `shadow=True`
+(`LoggingHook` prints `shadow deny`; `AuditLogHook` records `"shadow": true`), so the log shows
+exactly what enforcing would have done. Obligations are logged and their handlers are not run,
+and nobody is asked for approval. A warning at construction names the shadowed points.
+
+```python
+AuthZConfig(enforcement=standard_tool_enforcement(), mode="shadow")   # everything
+
+enforcement = standard_tool_enforcement()
+enforcement[EnforcementPoint.AFTER_TOOL].mode = "shadow"              # one point
+AuthZConfig(enforcement=enforcement)
+```
+
+`Authorizer` is never shadowed: your code asked and your code enforces.
+
+## Tool definition hashes
+
+A tool's name, description and input schema are what the model reads. An MCP server or a
+package update can change them after they were reviewed: the same name with new instructions in
+the description. With `AttributeNames(tool_definition_hash="tool_definition_hash")`, tool
+visibility and each tool call carry `tool_definition_hash`: the SHA-256 of the definition's
+[RFC 8785](https://www.rfc-editor.org/rfc/rfc8785) canonical JSON (`{"name", "description",
+"input_schema"}`; a missing description is `""`). Keep the reviewed hashes where the PDP can
+look them up (with ADS, an attribute connector on a table of approved tools) and deny a tool
+whose hash isn't there. Compute them with `axiomatics_ai.core.tool_definitions.tool_definition_hash`
+on the definitions you reviewed (an MCP client's `tools/list` gives the same values).
+
+Two tools with the same name and different definitions are both denied. The hash is in the
+visibility cache key, so a changed tool is not served from a cached permit. Not on the Claude
+Agent SDK path, whose hooks never see a tool's definition; over AuthZEN, declare the attribute
+in the PDP first (ADS rejects undeclared attributes). Out of scope: the output schema,
+annotations, and what the tool's code does.
 
 ## Authenticating to the PDP
 
 The PDP client sends every decision over one pooled `httpx.Client` per adapter. Configure it on
-`PDPConnection`:
+`PdpConnection`:
 
 ```python
 import httpx
 
 # API key in a header, and a private CA
-PDPConnection(base_url="https://pdp.internal", headers={"X-Api-Key": key}, verify="/etc/ca.pem")
+PdpConnection(base_url="https://pdp.internal", headers={"X-Api-Key": key}, verify="/etc/ca.pem")
 
 # Basic auth
-PDPConnection(base_url="https://pdp.internal", auth=("svc-agent", secret))
+PdpConnection(base_url="https://pdp.internal", auth=("svc-agent", secret))
 
-# A bearer token that expires: an httpx.Auth that sets (and refreshes) it on each request
+# OAuth 2.0 client credentials: the token is cached, renewed before it expires, and fetched again
+# once if the PDP answers 401. token_url must be https:// (plain http only to localhost).
+from axiomatics_ai import OAuthClientCredentials
+
+PdpConnection(base_url="https://pdp.internal", oauth=OAuthClientCredentials(
+    "https://idp.example.com/oauth2/token", client_id="agent-pep", client_secret=secret,
+    scope="pdp.evaluate",            # client_auth="client_secret_post" if the IdP wants the form
+))
+
+# Any other bearer token: an httpx.Auth that sets (and refreshes) it on each request
 class PdpToken(httpx.Auth):
     def auth_flow(self, request):
         request.headers["Authorization"] = f"Bearer {token_source.current()}"
         yield request
 
-PDPConnection(base_url="https://pdp.internal", auth=PdpToken())
+PdpConnection(base_url="https://pdp.internal", auth=PdpToken())
 
 # mTLS
-PDPConnection(base_url="https://pdp.internal", cert=("/certs/client.pem", "/certs/client.key"))
+PdpConnection(base_url="https://pdp.internal", cert=("/certs/client.pem", "/certs/client.key"))
 
 # or bring your own client (proxies, transports, limits): then don't set the four above
-PDPConnection(base_url="https://pdp.internal", http_client=httpx.Client(...))
+PdpConnection(base_url="https://pdp.internal", http_client=httpx.Client(...))
 ```
 
-`headers`, `auth`, `cert` and `http_client` are left out of `PDPConnection`'s `repr`. Put
-credentials there, never in `base_url` (`https://user:pass@host`): the URL appears in logs, error
-messages and `repr`.
+A token endpoint that refuses the credentials raises `PdpRequestError`, like any misconfiguration:
+`fail_open` never turns it into a permit. One that can't be reached counts as the PDP being
+unreachable.
+
+**Retries.** A decision request is sent again after a connection error, a timeout, an HTTP 5xx or
+a 429, `retries` times (2 by default), waiting `retry_backoff_seconds` and then twice as long each
+time, or a 429's or 503's `Retry-After` up to 5 s. Evaluating a policy changes nothing, so a retry
+is safe. After the last attempt the PDP counts as unreachable and `fail_open` decides (deny by
+default). Other 4xx answers are never retried: they are misconfigurations. `retries=0` turns it
+off.
+
+`headers`, `auth`, `cert`, `http_client` and `oauth` are left out of `PdpConnection`'s `repr`. Put
+credentials there: a `base_url` with credentials in it (`https://user:pass@host`) is refused with a
+`ValueError`, because the URL appears in logs, error messages and `repr`.
 `PdpClient.close()` (or `with config.build_pdp_client() as pdp:`) releases a client the SDK built;
 one you pass in is yours to close.
 
@@ -161,7 +231,7 @@ enabled, wrong path, bad credentials) raises `PdpRequestError` and is never mask
 defaults are the paths Axiomatics ADS serves; override only the fields your PDP differs on:
 
 ```python
-PDPConnection(
+PdpConnection(
     base_url="https://pdp.example.com",
     endpoints=PdpEndpoints(decision="/domains/agents/pdp", health="/healthz"),
 )

@@ -8,7 +8,7 @@ Each script assumes **ADS is already running** with the listed domain (see the
 |---|---|---|
 | `authz_server.py` | `domain_mcp_tool_visibility.yaml` | Server-side enforcement via `FastMCPAuthZMiddleware` — alice sees all tools, bob only `search_docs`. |
 | `authz_client.py` | `domain_mcp_tool_visibility.yaml` | A LangChain agent talking to the protected server above. |
-| `to_authorized_server.py` | `domain_all_authz_enabled.yaml` | The same enforcement attached with the `to_authorized_fastmcp_server(server, config)` wrapper. |
+| `authorized_server.py` | `domain_all_authz_enabled.yaml` | The same enforcement attached with the `authorized_fastmcp_server(server, config)` wrapper. |
 | `rag_server.py` | `domain_rag_retrieval.yaml` | Authorization-filtered RAG inside a FastMCP tool. |
 | `rag_client.py` | `domain_rag_retrieval.yaml` | A LangChain agent consuming the RAG server above. |
 | `payments_server.py` | `domain_agent_identity.yaml` | A payments server that verifies the caller's OAuth access token (`AgentIdentityContextProvider`) and allows a payment only within the user's approved RAR grant (RFC 9396). |

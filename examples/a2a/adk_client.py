@@ -39,7 +39,7 @@ load_dotenv()
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.a2a import A2AClientAuthZ
-from axiomatics_ai import PDPConnection
+from axiomatics_ai import PdpConnection
 
 AGENT_URL = "http://127.0.0.1:9101"
 CARD_URL = f"{AGENT_URL}/.well-known/agent-card.json"
@@ -55,7 +55,7 @@ def build_orchestrator(user: str, *, authz: bool) -> Agent:
     auth = None
     if authz:
         auth = A2AClientAuthZ(
-            AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
+            AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
             context={"username": user},
             agent_name="billing-agent",  # ADS resource label matching domain_a2a.yaml
         )

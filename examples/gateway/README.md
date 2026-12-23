@@ -3,21 +3,22 @@
 > **Experimental.** The gateway is not production grade yet, and it will move to its own
 > package. Import it from `axiomatics_ai.gateway`.
 
-These show the **gateway** — a reverse proxy that authorizes A2A and MCP traffic in
+These show the **gateway** — a reverse proxy that authorizes A2A, MCP and LLM traffic in
 front of the servers you run, so authorization applies with no changes to those servers or
-their clients. One gateway fronts both an A2A agent and an MCP server here.
+their clients. One gateway fronts an A2A agent, an MCP server and a model API here.
 
 | File | What it is |
 |---|---|
 | `a2a_server.py` | A plain ADK billing agent (A2A) — no authz; the gateway enforces. |
 | `mcp_server.py` | A plain FastMCP server (3 tools) — no authz; the gateway enforces. |
-| `gateway.py` | The gateway: `/billing` → the A2A agent, `/tools` → the MCP server. |
+| `gateway.py` | The gateway: `/billing` → the A2A agent, `/tools` → the MCP server, `/llm` → OpenRouter (the gateway holds `OPENROUTER_API_KEY`). |
 | `a2a_client.py` | An ADK agent that calls `/billing` through the gateway (alice/bob). |
 | `mcp_langchain.py` | A `create_agent` that loads its MCP tools through `/tools` (alice/bob). |
+| `llm_client.py` | The plain OpenAI client calling the model through `/llm`, its `api_key` the user's token (alice/bob). |
 
 All backends are authorized against one ADS domain, [`examples/policies/domain_gateway.yaml`](../policies/domain_gateway.yaml):
-**alice** may invoke `billing-agent` and sees all MCP tools; **bob** may not invoke billing
-and sees only `search_docs`.
+**alice** may invoke `billing-agent`, sees all MCP tools and may use the model; **bob** may
+not invoke billing, sees only `search_docs`, and may not use the model.
 
 ## Run order
 
@@ -37,6 +38,7 @@ python examples/gateway/gateway.py           # :9210
 # 4. the clients — they talk ONLY to the gateway (:9210)
 python examples/gateway/a2a_client.py        # alice reaches billing; bob is blocked
 python examples/gateway/mcp_langchain.py     # alice loads 3 tools; bob loads only search_docs
+python examples/gateway/llm_client.py        # alice gets answers (Responses + streamed Chat); bob gets 403
 ```
 
 Expected output:
@@ -46,6 +48,9 @@ Expected output:
 [bob]   → I was unable to retrieve the billing information.
 [alice] tools visible via gateway: ['get_account_balance', 'search_docs', 'send_email']
 [bob]   tools visible via gateway: ['search_docs']
+[alice] → Attribute-based access control (ABAC) is a security model that grants or denies access …
+[alice] → Red, blue, green
+[bob] → refused: This model request was blocked by your organization's authorization policy.
 ```
 
 ## Notes

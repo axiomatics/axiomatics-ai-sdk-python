@@ -4,7 +4,7 @@ Example: authorization-aware RAG with a Deep Agent.
 Same pattern as the plain-agent example, but the retrieval tool is registered with
 ``deepagents.create_deep_agent`` instead of ``langchain.agents.create_agent``. Nothing else
 changes: retrieval is an ordinary tool calling ``vector_store.similarity_search``, the store
-is wrapped once with ``to_authorized_vectorstore``, and identity flows from the ``context=``
+is wrapped once with ``authorized_vectorstore``, and identity flows from the ``context=``
 passed to ``agent.invoke`` (read inside the tool from the agent runtime).
 
 The policy (domain_rag_retrieval.yaml) permits a document iff
@@ -35,8 +35,8 @@ from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_litellm import ChatLiteLLM
 
-from axiomatics_ai import AuthZConfig, to_authorized_vectorstore
-from axiomatics_ai import PDPConnection, RetrievalConfig
+from axiomatics_ai import AuthZConfig, authorized_vectorstore
+from axiomatics_ai import PdpConnection, RetrievalConfig
 
 load_dotenv()
 
@@ -77,11 +77,11 @@ _DOCS = [
     Document("Finance expense guidelines.", metadata={"department": "finance", "level": 1}),
 ]
 
-_config = AuthZConfig(connection=PDPConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
+_config = AuthZConfig(connection=PdpConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
 
 _vector_store = InMemoryVectorStore(DeterministicFakeEmbedding(size=32))
 _vector_store.add_documents(_DOCS)
-_vector_store = to_authorized_vectorstore(_vector_store, _config)
+_vector_store = authorized_vectorstore(_vector_store, _config)
 
 
 @tool(parse_docstring=True)

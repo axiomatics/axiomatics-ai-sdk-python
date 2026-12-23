@@ -4,7 +4,7 @@ Intercepts ``tools/list`` and ``tools/call`` and enforces the PDP's decisions be
 execution. Usage::
 
     from fastmcp import FastMCP
-    from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+    from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
     from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
 
     mcp = FastMCP("my-server")
@@ -13,7 +13,7 @@ execution. Usage::
     def search_docs(query: str) -> str: ...
 
     mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
     )))
     mcp.run(transport="http")  # stdio is not supported
@@ -30,7 +30,7 @@ To verify tokens here, use ``AgentIdentityContextProvider`` with a ``JwtVerifica
 
 **Ambient identity for RAG.** ``on_call_tool`` binds the caller's identity into the ambient
 authz context for the duration of the tool call (``bind_ambient_identity``), so a vector
-store wrapped with ``to_authorized_vectorstore`` filters inside the tool. This happens
+store wrapped with ``authorized_vectorstore`` filters inside the tool. This happens
 whichever points are enforced: behind the gateway, a RAG backend runs this middleware with
 ``enforcement=None`` only to re-establish the identity (FastMCP's proxy forwards the
 caller's JWT when the route sets ``forward_authorization``).
@@ -48,19 +48,24 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import json
 import logging
 import uuid
 from typing import Any
 
+import mcp_types
 from fastmcp.exceptions import FastMCPError, ToolError
 from fastmcp.server.dependencies import get_http_headers, get_http_request
 from fastmcp.server.middleware import Middleware, MiddlewareContext
 from fastmcp.server.middleware.middleware import ToolResult
-from mcp.shared.exceptions import McpError
+from fastmcp.tools import InputRequiredToolResult
+from mcp import MCPError
 from mcp.types import TextContent
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, EnforcementPoint
+from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, EnforcementPoint, require_config
 from axiomatics_ai.core.enforcement import (
     authorized_tool_invocation,
     authorized_tools,
@@ -69,11 +74,19 @@ from axiomatics_ai.core.enforcement import (
 )
 from axiomatics_ai.core.pdp import ApprovalDecision, ApprovalRequest, PdpRequestError
 from axiomatics_ai.core.post_invocation import PostInvocationContext
+from axiomatics_ai.core.tool_definitions import definition_attribute, definition_hashes
 from axiomatics_ai.rag.wrap import ambient_identity_bound, authz_context
 
 logger = logging.getLogger(__name__)
 
 _APPROVE, _REJECT = "approve", "reject"
+# The key of the approval question in an InputRequiredResult (MCP 2026-07-28).
+_APPROVAL_INPUT = "axiomatics_approval"
+_APPROVAL_SCHEMA = {
+    "type": "object",
+    "properties": {"value": {"type": "string", "enum": [_APPROVE, _REJECT], "title": "Value"}},
+    "required": ["value"],
+}
 
 
 _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
@@ -82,15 +95,19 @@ _JSON_TYPES: dict[str, type | tuple[type, ...]] = {
 }
 
 
-async def _schema_mismatches(fastmcp_context: Any, tool_name: str, arguments: dict) -> list[str]:
+async def _server_tool(fastmcp_context: Any, tool_name: str) -> Any:
+    """The server's tool named ``tool_name``, or None outside a server context."""
+    server = getattr(fastmcp_context, "fastmcp", None)
+    return await server.get_tool(tool_name) if server is not None else None
+
+
+def _schema_mismatches(tool: Any, arguments: dict) -> list[str]:
     """The arguments whose JSON type the tool's input schema doesn't allow.
 
     The PDP decides on the arguments as sent, but the tool runs on pydantic-coerced ones
     (``"5000"`` and ``5000.0`` both become ``5000``), so a rule on one type would miss the other.
     Such a call is refused before the PDP is asked.
     """
-    server = getattr(fastmcp_context, "fastmcp", None)
-    tool = await server.get_tool(tool_name) if server is not None else None
     properties = (getattr(tool, "parameters", None) or {}).get("properties") or {}
     return [name for name, value in arguments.items() if name in properties and not _type_allowed(value, properties[name])]
 
@@ -112,17 +129,71 @@ def _is_json_type(value: Any, name: str) -> bool:
     return isinstance(value, expected) and not (isinstance(value, bool) and name in ("integer", "number"))
 
 
+def _approval_message(request: ApprovalRequest) -> str:
+    reason = f" ({request.reason})" if request.reason else ""
+    return f"Approve the call to '{request.tool_name}' with {request.args}?{reason}"
+
+
+def _is_modern_client(fastmcp_context: Any) -> bool:
+    """Whether the call came over MCP 2026-07-28, which has no server-initiated elicitation."""
+    request_context = getattr(fastmcp_context, "request_context", None)
+    return getattr(request_context, "protocol_version", None) in MODERN_PROTOCOL_VERSIONS
+
+
+def _call_fingerprint(tool_name: str, arguments: dict) -> str:
+    """A digest of the call an approval is for: an answer given for other arguments is not reused."""
+    canonical = json.dumps([tool_name, arguments], sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _approval_input_required(request: ApprovalRequest, fingerprint: str) -> InputRequiredToolResult:
+    """The MCP 2026-07-28 way to ask: an ``InputRequiredResult`` the client answers by retrying.
+
+    ``request_state`` carries the call's fingerprint; FastMCP seals it, so the client can echo
+    it but not forge it.
+    """
+    ask = mcp_types.ElicitRequest(params=mcp_types.ElicitRequestFormParams(
+        message=_approval_message(request), requested_schema=_APPROVAL_SCHEMA,
+    ))
+    return InputRequiredToolResult(mcp_types.InputRequiredResult(
+        input_requests={_APPROVAL_INPUT: ask},
+        request_state=json.dumps({"approval_for": fingerprint}),
+    ))
+
+
+def _approval_from_input_responses(fastmcp_context: Any, fingerprint: str) -> ApprovalDecision | None:
+    """The client's answer on the retry of an ``InputRequiredResult``, or None if not answered yet.
+
+    An answer is taken only when the echoed (sealed) state names this exact call.
+    """
+    responses = getattr(fastmcp_context, "input_responses", None) or {}
+    answer = responses.get(_APPROVAL_INPUT)
+    if answer is None:
+        return None
+    try:
+        state = json.loads(getattr(fastmcp_context, "request_state", None) or "{}")
+    except ValueError:
+        state = {}
+    if not isinstance(state, dict) or state.get("approval_for") != fingerprint:
+        logger.warning("Approval answer not bound to this call: asking again")
+        return None
+    if getattr(answer, "action", None) != "accept":
+        return ApprovalDecision(approved=False, note=f"elicitation {getattr(answer, 'action', 'failed')}")
+    content = getattr(answer, "content", None) or {}
+    return ApprovalDecision(approved=content.get("value") == _APPROVE)
+
+
 async def _ask_by_elicitation(fastmcp_context: Any, request: ApprovalRequest) -> ApprovalDecision:
     """Ask the MCP client's user to approve the call with an elicitation (approve or reject).
 
-    The client must support elicitation: one that doesn't is a refusal nobody was asked about
+    For clients on MCP 2025-11-25 and earlier, which the server can send a request to. The
+    client must support elicitation: one that doesn't is a refusal nobody was asked about
     (``asked=False``); a decline or cancel is a rejection.
     """
-    reason = f" ({request.reason})" if request.reason else ""
-    message = f"Approve the call to '{request.tool_name}' with {request.args}?{reason}"
+    message = _approval_message(request)
     try:
         result = await fastmcp_context.elicit(message, response_type=[_APPROVE, _REJECT])
-    except (McpError, RuntimeError) as exc:
+    except (MCPError, RuntimeError) as exc:
         # The client can't elicit (no elicitation support, or no live session).
         logger.warning("Could not ask for approval of %r by elicitation: %s", request.tool_name, exc)
         return ApprovalDecision(
@@ -143,7 +214,7 @@ async def _ask_by_elicitation(fastmcp_context: Any, request: ApprovalRequest) ->
 def bind_ambient_identity(headers: dict[str, str] | None = None):
     """Bind the request's HTTP headers as the ambient authz identity for the block.
 
-    The bridge that lets RAG stores wrapped with ``to_authorized_vectorstore``, which read the
+    The bridge that lets RAG stores wrapped with ``authorized_vectorstore``, which read the
     caller from the ``authz_context`` contextvar, resolve the caller inside a FastMCP tool,
     where nothing else populates it. Re-entrant: if an identity is already bound (e.g. a tool
     set its own with ``authz_context``), it yields without re-binding.
@@ -225,7 +296,12 @@ def _apply_post_invocation_to_tool_result(
 
     Output the strategy cannot inspect is returned untouched and reported as a ``skipped``
     decision, or withheld under ``on_unrecognized_output="fail_closed"``.
+
+    An ``InputRequiredToolResult`` (MCP 2026-07-28: the tool asks the client for input and has
+    not produced output yet) is returned untouched.
     """
+    if isinstance(result, InputRequiredToolResult):
+        return result
     blocks = [
         {"type": "text", "text": b.text} if isinstance(b, TextContent) else b.model_dump(mode="json")
         for b in result.content
@@ -256,15 +332,15 @@ class FastMCPAuthZMiddleware(Middleware):
     """FastMCP middleware enforcing a PDP's decisions on tool listing and tool calls.
 
     ``on_list_tools`` filters the tool list (TOOL_VISIBILITY). ``on_call_tool`` blocks denied
-    calls (BEFORE_TOOL, asking the client by elicitation when the policy wants approval), binds
+    calls (BEFORE_TOOL, asking the client when the policy wants approval: by elicitation on MCP
+    2025-11-25 and earlier, with an ``InputRequiredResult`` on 2026-07-28), binds
     the caller's identity for wrapped RAG stores, and post-processes the result (AFTER_TOOL).
     Every attribute comes from the config's context provider, applied to the HTTP headers
     (``DefaultServerContextProvider`` by default: token claims, unverified). Only tools are
     guarded: resources and prompts pass through. stdio is not supported.
 
     Args:
-        config (AuthZConfig, optional): What to enforce and where the PDP is;
-            ``AuthZConfig()`` (nothing enforced) by default.
+        config (AuthZConfig): What to enforce and where the PDP is.
         surface (str, optional): The label of the decision events (the gateway passes
             ``"gateway_fastmcp"``).
     """
@@ -276,11 +352,11 @@ class FastMCPAuthZMiddleware(Middleware):
 
     def __init__(
         self,
-        config: AuthZConfig | None = None,
+        config: AuthZConfig,
         *,
         surface: str | None = None,
     ) -> None:
-        self.config = config or AuthZConfig()
+        self.config = require_config(config, "FastMCPAuthZMiddleware")
         self._provider = self.config.context_provider or DefaultServerContextProvider()
         self._ads = self.config.build_pdp_client()
         self._cache = self.config.build_cache()
@@ -347,10 +423,15 @@ class FastMCPAuthZMiddleware(Middleware):
             return tools
         # The identity (a token may need verifying against fetched keys) and the PDP call
         # block, so they run on a worker thread: a slow PDP must not stall every session.
-        permitted = await asyncio.to_thread(self._permitted_tools, headers, visibility_enforcer, tool_names)
+        hashes = None
+        if self.config.attribute_names.tool_definition_hash:
+            hashes = definition_hashes((t.name, t.description, t.parameters) for t in tools)
+        permitted = await asyncio.to_thread(self._permitted_tools, headers, visibility_enforcer, tool_names, hashes)
         return [t for t in tools if t.name in permitted]
 
-    def _permitted_tools(self, headers: dict, visibility_enforcer: Any, tool_names: list[str]) -> set[str]:
+    def _permitted_tools(
+        self, headers: dict, visibility_enforcer: Any, tool_names: list[str], hashes: dict | None = None,
+    ) -> set[str]:
         ctx = resolve_authz_context(self._provider, headers)
         action = self._provider.get_action(visibility_enforcer.action_name, headers)
         return authorized_tools(
@@ -362,7 +443,74 @@ class FastMCPAuthZMiddleware(Middleware):
             action=action,
             tool_names=tool_names,
             environment=ctx.environment,
+            definition_hashes=hashes,
         )
+
+    async def _authorize_call(
+        self, context: MiddlewareContext, headers: dict, ctx: Any, invocation_enforcer: Any,
+    ) -> InputRequiredToolResult | None:
+        """Ask the PDP (and a human, when the policy says so) whether the tool call may run.
+
+        Returns:
+            InputRequiredToolResult | None: The approval question for an MCP 2026-07-28 client,
+            or None when the call may run.
+
+        Raises:
+            ToolError: The call is denied or not approved.
+        """
+        tool_name = context.message.name
+        arguments = context.message.arguments or {}
+        tool = await _server_tool(getattr(context, "fastmcp_context", None), tool_name)
+        mismatched = _schema_mismatches(tool, arguments)
+        if mismatched:
+            raise ToolError(f"Access denied: argument {mismatched[0]!r} of {tool_name!r} does not match its schema.")
+        action = self._provider.get_action(invocation_enforcer.action_name, headers)
+        resource = self._provider.get_resource(
+            tool_name, headers, args=arguments,
+            resource_name_attribute=self.config.attribute_names.tool,
+        )
+        if tool is not None:
+            resource = {**resource, **definition_attribute(self.config, tool.name, tool.description, tool.parameters)}
+        fastmcp_context = getattr(context, "fastmcp_context", None)
+        modern = _is_modern_client(fastmcp_context)
+        # MCP has no tool-call id. One per call ties the elicitation's events together; on
+        # MCP 2026-07-28 the client answers by calling again, so the id is the call's
+        # fingerprint and the second round finds the paused decision instead of asking again.
+        fingerprint = _call_fingerprint(tool_name, arguments)
+        call_id = fingerprint if modern else uuid.uuid4().hex
+
+        def decide(approval: ApprovalDecision | None = None):
+            return authorized_tool_invocation(
+                pdp=self._ads,
+                cache=self._cache,
+                config=self.config,
+                surface=self._surface,
+                subject=ctx.subject,
+                action=action,
+                resource=resource,
+                environment=ctx.environment,
+                user_messages=[],  # a server never sees the conversation (see __init__)
+                approval=approval,
+                can_interrupt=fastmcp_context is not None,
+                args=arguments,
+                call_id=call_id,
+            )
+
+        if modern:
+            # MCP 2026-07-28 has no server-to-client request: the approval is asked with an
+            # InputRequiredResult, and the answer arrives with the client's next call.
+            answer = _approval_from_input_responses(fastmcp_context, fingerprint)
+            decision = await asyncio.to_thread(decide, answer)
+            if decision.pending is not None:
+                return _approval_input_required(decision.pending, fingerprint)
+        else:
+            decision = await asyncio.to_thread(decide)
+            if decision.pending is not None:
+                answer = await _ask_by_elicitation(fastmcp_context, decision.pending)
+                decision = await asyncio.to_thread(decide, answer)
+        if not decision.permitted:
+            raise ToolError(denial_message(tool_name, decision))
+        return None
 
     async def on_call_tool(self, context: MiddlewareContext, call_next) -> Any:
         """Authorize ``tools/call``, run the tool with the caller's identity bound, and post-process.
@@ -384,50 +532,18 @@ class FastMCPAuthZMiddleware(Middleware):
 
         invocation_enforcer = self.config.enforcer(EnforcementPoint.BEFORE_TOOL)
         if invocation_enforcer is not None:
-            mismatched = await _schema_mismatches(getattr(context, "fastmcp_context", None), tool_name, arguments)
-            if mismatched:
-                raise ToolError(f"Access denied: argument {mismatched[0]!r} of {tool_name!r} does not match its schema.")
-            action = self._provider.get_action(invocation_enforcer.action_name, headers)
-            resource = self._provider.get_resource(
-                tool_name, headers, args=arguments,
-                resource_name_attribute=self.config.attribute_names.tool,
-            )
-            fastmcp_context = getattr(context, "fastmcp_context", None)
-            # MCP has no tool-call id; one per call ties the elicitation's events together.
-            call_id = uuid.uuid4().hex
-
-            def decide(approval: ApprovalDecision | None = None):
-                return authorized_tool_invocation(
-                    pdp=self._ads,
-                    cache=self._cache,
-                    config=self.config,
-                    surface=self._surface,
-                    subject=ctx.subject,
-                    action=action,
-                    resource=resource,
-                    environment=ctx.environment,
-                    user_messages=[],  # a server never sees the conversation (see __init__)
-                    approval=approval,
-                    can_interrupt=fastmcp_context is not None,
-                    args=arguments,
-                    call_id=call_id,
-                )
-
-            decision = await asyncio.to_thread(decide)
-            if decision.pending is not None:
-                answer = await _ask_by_elicitation(fastmcp_context, decision.pending)
-                decision = await asyncio.to_thread(decide, answer)
-            if not decision.permitted:
-                raise ToolError(denial_message(tool_name, decision))
+            input_required = await self._authorize_call(context, headers, ctx, invocation_enforcer)
+            if input_required is not None:
+                return input_required
 
         # Bind the caller identity into the ambient authz context for the duration of the
-        # tool call, so a RAG store wrapped with to_authorized_vectorstore filters with no
+        # tool call, so a RAG store wrapped with authorized_vectorstore filters with no
         # per-tool wiring — the single-process topology needs only this middleware.
         with bind_ambient_identity(headers):
             result = await call_next(context)
 
         post_enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if post_enforcer is None or post_enforcer.strategy is None:
+        if post_enforcer is None or not post_enforcer.processes_output(tool_name):
             return result
 
         action_name = post_enforcer.action_overrides.get(tool_name, post_enforcer.action_name)

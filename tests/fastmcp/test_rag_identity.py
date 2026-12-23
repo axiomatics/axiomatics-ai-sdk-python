@@ -3,7 +3,7 @@ Tests for the ambient-identity binding FastMCPAuthZMiddleware performs around a 
 which is what makes a wrapped RAG store filter inside a FastMCP tool.
 
 ``on_call_tool`` binds the request's HTTP headers into the ambient authz context (the
-``authz_context`` contextvar that ``to_authorized_vectorstore`` reads) for the duration of
+``authz_context`` contextvar that ``authorized_vectorstore`` reads) for the duration of
 the call. Nothing else populates that contextvar on a FastMCP server, so without this a
 wrapped store searched inside a tool has no subject and returns unfiltered (or fails closed).
 
@@ -15,7 +15,7 @@ Asserted here:
   - the bound identity is task-local: two concurrent requests from different identities never
     leak into each other.
 
-ADS is stubbed at ``PdpClient.get_constraints`` and get_http_headers at the dependencies
+ADS is stubbed at ``PdpClient.partial_evaluation`` and get_http_headers at the dependencies
 level, so no real ADS is required.
 """
 from __future__ import annotations
@@ -32,10 +32,10 @@ import axiomatics_ai.core.enforcement as enforcement_module
 import axiomatics_ai.fastmcp.fastmcp_middleware as fmw_module
 from axiomatics_ai.core.pdp import PdpClient
 from axiomatics_ai.core.authz_helpers import decode_bearer_jwt_unverified
-from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, PDPConnection, RetrievalConfig, standard_tool_enforcement
+from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, PdpConnection, RetrievalConfig, standard_tool_enforcement
 from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
 from axiomatics_ai.fastmcp.fastmcp_middleware import bind_ambient_identity
-from axiomatics_ai.rag import to_authorized_vectorstore, wrap as wrap_module
+from axiomatics_ai.rag import authorized_vectorstore, wrap as wrap_module
 from tests.rag.conftest import BET_DEPT_OR_PUBLIC
 from tests.pdp_fakes import decision_seam
 
@@ -75,7 +75,7 @@ def _make_store():
         captured["kwargs"] = kwargs
         return original(query, **kwargs)
 
-    store.similarity_search = recording  # instance attr; wrapped by to_authorized_vectorstore
+    store.similarity_search = recording  # instance attr; wrapped by authorized_vectorstore
     return store, captured
 
 
@@ -109,7 +109,7 @@ def test_wrapped_store_is_filtered_inside_tool(monkeypatch, config, extra_setup)
         captured_provided["provided"] = provided_attributes
         return BET_DEPT_OR_PUBLIC  # permit department ∈ {engineering, public}
 
-    monkeypatch.setattr(PdpClient, "get_constraints", fake_constraints)
+    monkeypatch.setattr(PdpClient, "partial_evaluation", fake_constraints)
     monkeypatch.setattr(fmw_module, "get_http_headers",
                         lambda **kw: _auth_header({"username": "alice", "tenant_id": "acme"}))
     if extra_setup == "permit_invocation":
@@ -117,7 +117,7 @@ def test_wrapped_store_is_filtered_inside_tool(monkeypatch, config, extra_setup)
 
     store, captured_kwargs = _make_store()
     # A store configured for server-side identity: the ambient context is the headers dict.
-    to_authorized_vectorstore(store, config)
+    authorized_vectorstore(store, config)
 
     mcp = FastMCP("rag-server")
 
@@ -157,16 +157,16 @@ def test_no_auth_header_fails_closed_without_consulting_ads(monkeypatch, fail_op
     def _fail(self, **kw):
         raise AssertionError("ADS must not be queried when there is no subject identity")
 
-    monkeypatch.setattr(PdpClient, "get_constraints", _fail)
+    monkeypatch.setattr(PdpClient, "partial_evaluation", _fail)
     monkeypatch.setattr(fmw_module, "get_http_headers", lambda **kw: {})
 
     config = AuthZConfig(
         context_provider=DefaultServerContextProvider(),
-        connection=PDPConnection(fail_open=fail_open),
+        connection=PdpConnection(fail_open=fail_open),
         retrieval=RetrievalConfig(),
     )
     store, _ = _make_store()
-    to_authorized_vectorstore(store, config)
+    authorized_vectorstore(store, config)
 
     mcp = FastMCP("rag-server")
 

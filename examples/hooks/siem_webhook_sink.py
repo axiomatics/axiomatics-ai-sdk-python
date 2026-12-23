@@ -28,7 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
-from axiomatics_ai import AuditLogHook, AuthZConfig, Authorizer, PDPConnection
+from axiomatics_ai import AuditLogHook, AuthZConfig, Authorizer, PdpConnection
 
 
 class SiemWebhookSink:
@@ -119,7 +119,7 @@ def main() -> None:
     print(f"Sending audit records to {url}" + ("" if os.getenv("SIEM_URL") else "  (local collector: set SIEM_URL for a real SIEM)"))
     sink = SiemWebhookSink(url, token=os.getenv("SIEM_TOKEN"))
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         hooks=[AuditLogHook(sink=sink, hash_chain=True)],
     )
     authz = Authorizer(config)

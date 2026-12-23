@@ -14,9 +14,9 @@ connection instead of call-site defaults.
 ## Attach
 
 ```python
-from axiomatics_ai import Authorizer, AuthZConfig, PDPConnection
+from axiomatics_ai import Authorizer, AuthZConfig, PdpConnection
 
-authz = Authorizer(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")))
+authz = Authorizer(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")))
 
 # One decision. action / resource are names; args become resource attributes.
 # The resource name is sent as "resource_name" unless you pass resource_name_attribute=.
@@ -24,6 +24,12 @@ if not authz.is_permitted(action="read_document", resource="doc-42",
                           args={"classification": "internal"},
                           context={"username": "alice"}):
     raise PermissionError("not allowed")
+
+# The same decision with what the PDP sent along: obligations to carry out, advice to show
+result = authz.decide(action="read_document", resource="doc-42", context={"username": "alice"})
+if result.permitted:
+    for advice in result.advice:
+        show_banner(advice.attributes.get("message"))
 
 # One batched request: which of these may alice see?
 visible = authz.is_permitted_batch(action="tool_visibility", resource_name_attribute="tool_name",
@@ -38,7 +44,8 @@ surface="billing-api")` labels this instance's decision events if you have sever
 
 | Method | Request | Returns |
 |---|---|---|
-| `is_permitted(*, action, resource, args=None, resource_name_attribute="resource_name", context=None, subject=None, environment=None)` | single decision | `bool`; Permit → True, Deny → False, otherwise `connection.fail_open` |
+| `decide(*, action, resource, args=None, resource_name_attribute="resource_name", context=None, subject=None, environment=None)` | single decision | `AuthorizationResult`: `permitted` (after `fail_open` and obligations handling), the PDP's own `decision` (None if it couldn't be asked), its `obligations` and `advice` |
+| `is_permitted(...)` | same as `decide` | `bool`: `decide(...).permitted` |
 | `is_permitted_batch(*, action, resources, resource_name_attribute="resource_name", context=None, subject=None, environment=None)` | batch decision, one sub-request per name | `set[str]` of permitted names; an empty subject resolves to `fail_open` without a PDP call |
 | `partial_evaluation(*, action, context=None, subject=None, environment=None, mocked_attributes=None, decision_set=None, exclude_indeterminate=False)` | partial evaluation (reverse query) | the condition as a constraint tree (`dict`), or `None` on transient failure |
 | `partial_evaluation_text(...)` | same | the PDP's human-readable rendering (`str`), display only |
@@ -86,7 +93,7 @@ reuses the tool policy the agent examples run against.
 ## Hooks
 
 Every answer emits a `DecisionEvent` with `surface="direct"` (or your label) and
-`enforcement_point=<action>`; `decision` is `permit` / `deny` for single checks and `partial`
+`enforcement_point="direct"` (the action is in `action`); `decision` is `permit` / `deny` for single checks and `partial`
 with `detail={"permitted": n, "total": m}` for batches. Cache hits emit the event with
 `cached=True` and no transport event.
 

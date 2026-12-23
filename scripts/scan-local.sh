@@ -44,18 +44,12 @@ SHIPPED_EXTRAS=(--extra all)
 # Accepted dependency findings on the shipped surface (see "Accepted risks" in MAINTAINERS.md).
 # Re-check when the capping package releases; AUDIT=1 drops the list.
 PIP_AUDIT_IGNORES=(
-  # opentelemetry-api < 1.45.1: quadratic `tracestate` parsing (DoS). Arrives via fastmcp; the
-  # lock holds 1.44 only because google-adk (examples) caps it. A fresh install gets 1.45.1+.
-  CVE-2026-114603
-  # filelock < 4.2.1: local multi-user attacks on lock files in shared directories. Arrives via
-  # litellm (llm-enrichment), which caps filelock < 4 in every release; the SDK never uses it.
-  CVE-2026-112907 CVE-2026-112908 CVE-2026-112909 CVE-2026-112910 CVE-2026-112911
-  CVE-2026-112912 CVE-2026-112913 CVE-2026-112915 CVE-2026-112935 CVE-2026-112936
-  CVE-2026-112938 CVE-2026-112939 CVE-2026-112940
+  # None at the moment: the 0.3.0 dependency refresh fixed the opentelemetry-api and filelock
+  # findings accepted before. Add an id here with the reason and what caps the fix.
 )
 PIP_AUDIT_IGNORE_ARGS=()
 if [[ "$AUDIT" != 1 ]]; then
-  for id in "${PIP_AUDIT_IGNORES[@]}"; do PIP_AUDIT_IGNORE_ARGS+=(--ignore-vuln "$id"); done
+  for id in ${PIP_AUDIT_IGNORES[@]+"${PIP_AUDIT_IGNORES[@]}"}; do PIP_AUDIT_IGNORE_ARGS+=(--ignore-vuln "$id"); done
 fi
 
 # Cognitive-complexity ceiling. SonarQube's default rule (python:S3776) fails a function above

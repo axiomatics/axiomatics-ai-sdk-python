@@ -47,11 +47,10 @@ USER 10001
 
 EXPOSE 9210
 
-# Liveness for orchestrators. The gateway mounts only the routes you configure — there is no
-# unauthenticated /health endpoint to poll — so this checks that uvicorn is accepting
-# connections on the listen port, which is the strongest signal available without credentials.
-# A failed connection raises, and an uncaught exception exits non-zero, which is the unhealthy signal.
+# Liveness for orchestrators: GatewayConfig.health_path (/health) answers {"status": "ok"} with no
+# credentials. A failed request raises, and an uncaught exception exits non-zero, which is the
+# unhealthy signal. It says the gateway is serving, not that the PDP or the targets are reachable.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-    CMD ["python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9210), 2).close()"]
+    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9210/health', timeout=2).close()"]
 
 CMD ["uvicorn", "examples.gateway.gateway:app", "--host", "0.0.0.0", "--port", "9210"]

@@ -125,14 +125,16 @@ def test_every_jsonrpc_method_is_authorized(method):
     assert downstream.called is False
     assert fake.calls[0]["resource"]["method"] == method
     error = _response_body(sent)["error"]
-    assert error["code"] == -32001 and method in error["message"]
+    assert error["code"] == -32001
+    assert method in error["message"]
 
 
 def test_permitted_task_method_reaches_downstream():
     fake = FakePdp(permit=True)
     mw, downstream = _middleware(fake)
     _drive(mw, jsonrpc("tasks/get", {"id": "t1"}))
-    assert downstream.called is True and len(fake.calls) == 1
+    assert downstream.called is True
+    assert len(fake.calls) == 1
 
 
 @pytest.mark.parametrize("body", [
@@ -275,7 +277,8 @@ def test_pdp_call_runs_off_the_event_loop():
     fake.check_permission = recording
     mw, downstream = _middleware(fake)
     _drive(mw, jsonrpc("message/send", params_v03()))
-    assert downstream.called and threads[0] is not threading.main_thread()   # the loop runs on main
+    assert downstream.called
+    assert threads[0] is not threading.main_thread()  # the loop runs on main
 
 
 def test_after_the_body_the_app_receives_from_the_real_channel():

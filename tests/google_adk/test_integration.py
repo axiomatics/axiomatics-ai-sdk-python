@@ -17,7 +17,7 @@ from axiomatics_ai import AuthZConfig
 from axiomatics_ai.google_adk.authz import _AdkAuthZ
 
 from .conftest import FakeContext, FakeLlmRequest, FakeTool
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 ADS_URL = "http://localhost:8080"
 MCP_TOOLS = ["search_docs", "get_account_balance", "send_email"]
@@ -28,7 +28,7 @@ class TestAdkVisibilityAgainstRealAds:
     domain_yaml = "domain_gateway.yaml"
 
     def test_before_model_filters_tools_per_subject(self, ads_server):
-        az = _AdkAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
+        az = _AdkAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
 
         alice_req = FakeLlmRequest(list(MCP_TOOLS))
         az.before_model(FakeContext({"username": "alice"}), alice_req)
@@ -47,7 +47,7 @@ class TestAdkInvocationAgainstRealAds:
     domain_yaml = "domain_tool_invocation.yaml"
 
     def test_before_tool_blocks_and_allows_per_policy(self, ads_server):
-        az = _AdkAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
+        az = _AdkAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()))
         alice = FakeContext({"username": "alice"})
         bob = FakeContext({"username": "bob"})
 
@@ -56,6 +56,7 @@ class TestAdkInvocationAgainstRealAds:
         # bob may only call get_account_balance for ACC-001 (arg-level policy)
         assert az.before_tool(FakeTool("get_account_balance"), {"account_id": "ACC-001"}, bob) is None
         denied = az.before_tool(FakeTool("get_account_balance"), {"account_id": "ACC-002"}, bob)
-        assert isinstance(denied, dict) and "Access denied" in denied["error"]
+        assert isinstance(denied, dict)
+        assert "Access denied" in denied["error"]
         # bob may not send email at all
         assert isinstance(az.before_tool(FakeTool("send_email"), {"to": "x@y.z"}, bob), dict)

@@ -101,15 +101,15 @@ def strip_none(attributes: dict | None) -> dict:
 
 
 def paired_extras(
-    resource_names: list[str], resource_extra_attrs: list[dict] | None
+    resources: list[str], resource_extra_attrs: list[dict] | None
 ) -> list[dict | None]:
-    """Align per-resource extra attributes 1:1 with ``resource_names``.
+    """Align per-resource extra attributes 1:1 with ``resources``.
 
     A short list would otherwise drop resources from the batch, and their missing decisions
     would read as a legitimate deny.
 
     Args:
-        resource_names (list[str]): The resource names.
+        resources (list[str]): The resource names.
         resource_extra_attrs (list[dict] | None): Extra attributes per name, or None.
 
     Returns:
@@ -119,10 +119,10 @@ def paired_extras(
         ValueError: The two lists differ in length.
     """
     if resource_extra_attrs is None:
-        return [None] * len(resource_names)
-    if len(resource_extra_attrs) != len(resource_names):
+        return [None] * len(resources)
+    if len(resource_extra_attrs) != len(resources):
         raise ValueError(
             f"resource_extra_attrs has {len(resource_extra_attrs)} entries but "
-            f"resource_names has {len(resource_names)}; they must correspond 1:1"
+            f"resources has {len(resources)}; they must correspond 1:1"
         )
     return list(resource_extra_attrs)

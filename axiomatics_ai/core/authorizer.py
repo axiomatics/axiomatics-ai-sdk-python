@@ -7,7 +7,7 @@ you get over calling ``PdpClient`` yourself:
 
 - the configured **context provider** turns your application context into subject /
   action / resource / environment attributes (or pass the dicts explicitly);
-- the **decision cache** (``PDPConnection.cache_ttl_seconds``) is honoured;
+- the **decision cache** (``PdpConnection.cache_ttl_seconds``) is honoured;
 - **hooks** fire — transport events for every wire call and a ``DecisionEvent`` with
   ``surface="direct"`` for every answer, so audit and metrics work like on any other path;
 - ``fail_open`` and the wire ``protocol`` come from the connection, not from call-site
@@ -16,14 +16,19 @@ you get over calling ``PdpClient`` yourself:
 Enforcement is yours: the ``Authorizer`` only answers; what you do with a ``False`` is up to
 your application. Example::
 
-    from axiomatics_ai import Authorizer, AuthZConfig, PDPConnection
+    from axiomatics_ai import Authorizer, AuthZConfig, PdpConnection
 
-    authz = Authorizer(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")))
+    authz = Authorizer(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")))
 
     if not authz.is_permitted(action="read_document", resource="doc-42",
                               args={"classification": "internal"},
                               context={"username": "alice"}):
         raise PermissionError("not allowed")
+
+    # The same check, with what the PDP sent along: obligations to carry out, advice to show.
+    result = authz.decide(action="read_document", resource="doc-42", context={"username": "alice"})
+    for advice in result.advice:
+        print(advice.id, advice.attributes)
 
     visible = authz.is_permitted_batch(action="tool_visibility", resource_name_attribute="tool_name",
                                        resources=["search_docs", "send_email"],
@@ -38,18 +43,51 @@ The raw client stays reachable as ``authz.pdp`` for anything the façade does no
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider
-from axiomatics_ai.core.enforcement import authorized_call
+from axiomatics_ai.core.enforcement import authorized_decision, batch_detail
 from axiomatics_ai.core.pdp import (
+    Advice,
+    Decision,
     HealthCheckResult,
+    Obligation,
     PdpClient,
     flatten_to_provided_attributes,
     strip_none,
 )
 
 DIRECT_SURFACE = "direct"
+# The enforcement_point of an Authorizer decision event: an app-chosen check, not an agent point.
+DIRECT_POINT = "direct"
+
+
+@dataclass(frozen=True)
+class AuthorizationResult:
+    """One decision from ``Authorizer.decide``: the answer, and what the PDP sent with it.
+
+    Attributes:
+        permitted (bool): The answer to enforce: the PDP's decision after ``fail_open`` and the
+            configured obligations handling (an obligation nobody handles turns a Permit into
+            a Deny, by default).
+        decision (Decision | None): The PDP's own decision; None when it could not be asked
+            (unreachable, an unreadable answer, or no subject).
+        obligations (tuple[Obligation, ...]): The obligations the PDP returned. Carry them
+            out, or configure handlers in ``ObligationsAndAdviceConfig``.
+        advice (tuple[Advice, ...]): The advice the PDP returned.
+        detail (dict[str, Any]): What happened to the obligations and advice (as in the
+            decision event).
+    """
+
+    permitted: bool
+    decision: Decision | None
+    obligations: tuple[Obligation, ...] = ()
+    advice: tuple[Advice, ...] = ()
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def __bool__(self) -> bool:
+        return self.permitted
 
 
 class Authorizer:
@@ -88,7 +126,7 @@ class Authorizer:
 
     # ── Decisions ──────────────────────────────────────────────────────────────
 
-    def is_permitted(
+    def decide(
         self,
         *,
         action: str,
@@ -98,14 +136,14 @@ class Authorizer:
         context: Any = None,
         subject: dict[str, Any] | None = None,
         environment: dict[str, Any] | None = None,
-    ) -> bool:
-        """Ask whether the subject may perform ``action`` on ``resource``: one decision.
+    ) -> AuthorizationResult:
+        """Ask whether the subject may perform ``action`` on ``resource``, with the decision's detail.
 
         The context provider turns the names into attribute dicts (the default sends the action as
         ``{"name": action}`` and the resource as ``{resource_name_attribute: resource}`` with
-        ``args`` merged in). Permit → True, Deny → False, anything else (NotApplicable,
+        ``args`` merged in). Permit → permitted, Deny → not, anything else (NotApplicable,
         Indeterminate, PDP unreachable) → ``connection.fail_open``. An empty subject never reaches
-        the PDP.
+        the PDP. A decision asking for human approval is not permitted: only a tool call can wait.
 
         Args:
             action (str): The action name.
@@ -119,18 +157,18 @@ class Authorizer:
                 provider's.
 
         Returns:
-            bool: Whether it is permitted.
+            AuthorizationResult: The answer, the PDP's decision, its obligations and advice.
 
         Raises:
             PdpRequestError: The PDP rejected the request (HTTP 4xx).
         """
         subject_attrs, environment_attrs = self._identity(context, subject, environment)
-        return authorized_call(
+        resolution = authorized_decision(
             pdp=self.pdp,
             cache=self._cache,
             config=self.config,
             surface=self.surface,
-            enforcement_point=action,
+            enforcement_point=DIRECT_POINT,
             subject=subject_attrs,
             action=self._provider.get_action(action, context),
             resource=self._provider.get_resource(
@@ -138,6 +176,48 @@ class Authorizer:
             ),
             environment=environment_attrs,
         )
+        pdp_decision = resolution.decision
+        return AuthorizationResult(
+            permitted=resolution.permitted,
+            decision=pdp_decision.decision if pdp_decision is not None else None,
+            obligations=pdp_decision.obligations if pdp_decision is not None else (),
+            advice=pdp_decision.advice if pdp_decision is not None else (),
+            detail=resolution.detail,
+        )
+
+    def is_permitted(
+        self,
+        *,
+        action: str,
+        resource: str,
+        args: dict[str, Any] | None = None,
+        resource_name_attribute: str = "resource_name",
+        context: Any = None,
+        subject: dict[str, Any] | None = None,
+        environment: dict[str, Any] | None = None,
+    ) -> bool:
+        """Ask whether the subject may perform ``action`` on ``resource``: ``decide(...).permitted``.
+
+        Args:
+            action (str): The action name.
+            resource (str): The resource name.
+            args (dict[str, Any], optional): Extra resource attributes.
+            resource_name_attribute (str): The attribute the resource name is sent as.
+            context (Any): Your application context, handed to the config's context provider.
+            subject (dict[str, Any], optional): Subject attributes, instead of the provider's.
+            environment (dict[str, Any], optional): Environment attributes, instead of the
+                provider's.
+
+        Returns:
+            bool: Whether it is permitted.
+
+        Raises:
+            PdpRequestError: The PDP rejected the request (HTTP 4xx).
+        """
+        return self.decide(
+            action=action, resource=resource, args=args, resource_name_attribute=resource_name_attribute,
+            context=context, subject=subject, environment=environment,
+        ).permitted
 
     def is_permitted_batch(
         self,
@@ -179,22 +259,22 @@ class Authorizer:
             cached = self._cache.get(subject_attrs, action_attrs, cache_resource, environment_attrs)
             if cached is not None:
                 self._emit_batch(
-                    action, subject_attrs, action_attrs, cache_resource, cached, resources,
+                    subject_attrs, action_attrs, cache_resource, cached, resources,
                     cached=True, environment=environment_attrs,
                 )
                 return cached
             permitted = self.pdp.check_permission_batch(
                 subject=subject_attrs,
                 action=action_attrs,
-                resource_names=list(resources),
+                resources=list(resources),
                 environment=environment_attrs,
-                resource_attr_id=resource_name_attribute,
+                resource_name_attribute=resource_name_attribute,
                 fail_open=self.config.connection.fail_open,
             )
             if getattr(permitted, "answered", True):   # a fail_open fallback must not outlive the outage
                 self._cache.set(subject_attrs, action_attrs, cache_resource, environment_attrs, permitted)
             self._emit_batch(
-                action, subject_attrs, action_attrs, cache_resource, permitted, resources,
+                subject_attrs, action_attrs, cache_resource, permitted, resources,
                 cached=False, environment=environment_attrs,
             )
             return permitted
@@ -218,7 +298,7 @@ class Authorizer:
         references (typically resource attributes) is left unbound, and the PDP returns the
         condition on those attributes under which the decision would be in ``decision_set``, as a
         Boolean Expression Tree to translate into a database or vector-store filter. This is what
-        ``to_authorized_vectorstore`` does. Only PDPs with partial evaluation serve it (Axiomatics
+        ``authorized_vectorstore`` does. Only PDPs with partial evaluation serve it (Axiomatics
         ADS's CAQ). Not cached.
 
         Args:
@@ -240,7 +320,7 @@ class Authorizer:
                 partial evaluation.
         """
         provided = self._provided(action, context, subject, environment)
-        return self.pdp.get_constraints(
+        return self.pdp.partial_evaluation(
             provided_attributes=provided,
             mocked_attributes=mocked_attributes,
             pdp_decision_set=decision_set,
@@ -280,7 +360,7 @@ class Authorizer:
             PdpRequestError: The PDP rejected the request (HTTP 4xx).
         """
         provided = self._provided(action, context, subject, environment)
-        return self.pdp.get_simplified_constraints(
+        return self.pdp.partial_evaluation_text(
             provided_attributes=provided,
             mocked_attributes=mocked_attributes,
             pdp_decision_set=decision_set,
@@ -306,16 +386,16 @@ class Authorizer:
         return flatten_to_provided_attributes(subject_attrs, action_attrs, environment_attrs)
 
     def _emit_batch(
-        self, action, subject, action_attrs, resource, permitted, resources, *, cached, environment,
+        self, subject, action_attrs, resource, permitted, resources, *, cached, environment,
     ) -> None:
         self._dispatcher.decision(
             surface=self.surface,
-            enforcement_point=action,
+            enforcement_point=DIRECT_POINT,
             subject=subject,
             action=action_attrs,
             resource=resource,
             decision="partial",
             cached=cached,
-            detail={"permitted": len(permitted), "total": len(resources)},
+            detail=batch_detail(permitted, list(resources)),
             environment=environment,
         )

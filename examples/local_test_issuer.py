@@ -27,7 +27,7 @@ class LocalTestIssuer:
     """Discovery document, JWKS and signed access tokens on ``http://127.0.0.1:<port>``."""
 
     def __init__(self, port: int = 0) -> None:
-        self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self._key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
         self._kid = uuid.uuid4().hex
         jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(self._key.public_key()))
         jwks = {"keys": [{**jwk, "kid": self._kid, "use": "sig", "alg": "RS256"}]}

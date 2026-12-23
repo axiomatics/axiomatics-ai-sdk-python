@@ -3,8 +3,8 @@ Unit tests for @protected_tool decorator.
 
 Authorization model under test:
   - Tool always executes.
-  - No post_processor → result returned as-is, ADS never called.
-  - post_processor provided → always called; the strategy/callable is responsible
+  - No strategy → result returned as-is, ADS never called.
+  - strategy provided → always called; the strategy/callable is responsible
     for ADS interaction and transformation.
 
 Each test builds a real FastMCP server with decorated tools, stubs out ADS at
@@ -21,13 +21,14 @@ import axiomatics_ai.core.authz_helpers as helpers_module
 import jwt
 import pytest
 from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
 
 import axiomatics_ai.tool_decorator.decorator as dec_module
 from axiomatics_ai import ColumnMaskStrategy
 from axiomatics_ai.core.pdp import PdpClient
 from axiomatics_ai.core.config import AuthZConfig
 from axiomatics_ai.core.post_invocation import PostInvocationContext
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 from axiomatics_ai.tool_decorator import (
     configure_authz_decorator,
     protected_tool,
@@ -65,14 +66,14 @@ def reset_config():
 
 
 def _setup(monkeypatch, *, fail_open: bool = False):
-    configure_authz_decorator(config=AuthZConfig(connection=PDPConnection(fail_open=fail_open), enforcement=standard_tool_enforcement()))
+    configure_authz_decorator(config=AuthZConfig(connection=PdpConnection(fail_open=fail_open), enforcement=standard_tool_enforcement()))
     monkeypatch.setattr(dec_module, "_get_http_headers", lambda **kw: _auth_headers(ALICE_CLAIMS))
 
 
 # ── Tool always executes ───────────────────────────────────────────────────────
 
 def test_tool_executes_with_no_post_processor_and_ads_not_called(monkeypatch):
-    """Without a post_processor the tool runs and ADS is never called."""
+    """Without a strategy the tool runs and ADS is never called."""
     ads_calls: list = []
     configure_authz_decorator(config=AuthZConfig(enforcement=standard_tool_enforcement()))
     monkeypatch.setattr(
@@ -94,7 +95,7 @@ def test_tool_executes_with_no_post_processor_and_ads_not_called(monkeypatch):
 
     result = _run(run())
     assert "pong: hello" in result.data
-    assert not ads_calls, "ADS should not be called when no post_processor is set"
+    assert not ads_calls, "ADS should not be called when no strategy is set"
 
 
 def test_tool_executes_with_post_processor_permit_returns_full_result(monkeypatch):
@@ -105,8 +106,8 @@ def test_tool_executes_with_post_processor_permit_returns_full_result(monkeypatc
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("dob", "email"))
-    def get_patients() -> list:
+    @protected_tool(strategy=ColumnMaskStrategy("dob", "email"))
+    def get_patients() -> list[dict]:
         return _PATIENT_RECORDS
 
     result = _run(_run_tool(mcp, "get_patients", {}))
@@ -123,8 +124,8 @@ def test_tool_executes_with_post_processor_deny_returns_restricted_result(monkey
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("dob", "email"))
-    def get_patients() -> list:
+    @protected_tool(strategy=ColumnMaskStrategy("dob", "email"))
+    def get_patients() -> list[dict]:
         return _PATIENT_RECORDS
 
     result = _run(_run_tool(mcp, "get_patients", {}))
@@ -134,6 +135,44 @@ def test_tool_executes_with_post_processor_deny_returns_restricted_result(monkey
         assert r["email"] == "***"
         assert r["name"] != "***"
         assert r["diagnosis"] != "***"
+
+
+@pytest.mark.parametrize("kind", ["pydantic", "dataclass"])
+def test_models_and_dataclasses_are_masked_like_dicts(monkeypatch, kind):
+    """A tool returning pydantic models or dataclasses is masked too (it used to pass unfiltered)."""
+    import dataclasses
+
+    import pydantic
+
+    _setup(monkeypatch)
+    monkeypatch.setattr(PdpClient, "check_permission", lambda self, **kw: False)
+
+    class PatientModel(pydantic.BaseModel):
+        id: str
+        name: str
+        dob: str
+        email: str
+        diagnosis: str
+
+    @dataclasses.dataclass
+    class PatientData:
+        id: str
+        name: str
+        dob: str
+        email: str
+        diagnosis: str
+
+    cls = PatientModel if kind == "pydantic" else PatientData
+    mcp = FastMCP("test")
+
+    @mcp.tool()
+    @protected_tool(strategy=ColumnMaskStrategy("dob", "email"))
+    def get_patients() -> list[dict]:
+        return [cls(**r) for r in _PATIENT_RECORDS]
+
+    records = _run(_run_tool(mcp, "get_patients", {})).data
+    assert [(r["dob"], r["email"]) for r in records] == [("***", "***"), ("***", "***")]
+    assert records[0]["name"] == "Alice Smith"
 
 
 # ── fail_open behaviour ────────────────────────────────────────────────────────
@@ -146,8 +185,8 @@ def test_fail_open_returns_full_result_when_ads_unreachable(monkeypatch):
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("dob"))
-    def get_patients() -> list:
+    @protected_tool(strategy=ColumnMaskStrategy("dob"))
+    def get_patients() -> list[dict]:
         return _PATIENT_RECORDS
 
     result = _run(_run_tool(mcp, "get_patients", {}))
@@ -162,8 +201,8 @@ def test_fail_closed_applies_post_processor_when_ads_unreachable(monkeypatch):
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("dob"))
-    def get_patients() -> list:
+    @protected_tool(strategy=ColumnMaskStrategy("dob"))
+    def get_patients() -> list[dict]:
         return _PATIENT_RECORDS
 
     result = _run(_run_tool(mcp, "get_patients", {}))
@@ -173,7 +212,7 @@ def test_fail_closed_applies_post_processor_when_ads_unreachable(monkeypatch):
 # ── PostInvocationContext ──────────────────────────────────────────────────────
 
 def test_post_processor_receives_correct_context(monkeypatch):
-    """post_processor always receives a populated PostInvocationContext."""
+    """strategy always receives a populated PostInvocationContext."""
     _setup(monkeypatch)
 
     received: list = []
@@ -185,13 +224,13 @@ def test_post_processor_receives_correct_context(monkeypatch):
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=capture)
+    @protected_tool(strategy=capture)
     def get_info(item_id: str) -> dict:
         return {"id": item_id, "value": "data"}
 
     _run(_run_tool(mcp, "get_info", {"item_id": "X1"}))
 
-    assert received, "post_processor was never called"
+    assert received, "strategy was never called"
     ctx = received[0]
     assert ctx.tool_name == "get_info"
     assert ctx.args == {"item_id": "X1"}
@@ -214,7 +253,7 @@ def test_tool_arguments_forwarded_to_ads(monkeypatch):
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("field"))
+    @protected_tool(strategy=ColumnMaskStrategy("field"))
     def get_record(record_id: str) -> dict:
         return {"record_id": record_id, "field": "sensitive"}
 
@@ -232,7 +271,7 @@ def test_missing_configure_raises_runtime_error():
     mcp = FastMCP("test")
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("field"))
+    @protected_tool(strategy=ColumnMaskStrategy("field"))
     def some_tool() -> dict:
         return {"field": "value"}
 
@@ -240,8 +279,9 @@ def test_missing_configure_raises_runtime_error():
         async with Client(mcp) as client:
             await client.call_tool("some_tool", {})
 
-    with pytest.raises(Exception, match="configure_authz_decorator"):
-        _run(run())
+    coro = run()
+    with pytest.raises(ToolError, match="configure_authz_decorator"):
+        _run(coro)
 
 
 # ── Shared helper ──────────────────────────────────────────────────────────────
@@ -262,7 +302,7 @@ def test_positional_arguments_reach_the_policy(monkeypatch):
         received.append(ctx.args)
         return result
 
-    @protected_tool(post_processor=capture)
+    @protected_tool(strategy=capture)
     def get_record(record_id: str, verbose: bool = False) -> dict:
         return {"record_id": record_id}
 

@@ -18,6 +18,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from axiomatics_ai.core.hooks import shadow_scope
 from axiomatics_ai.core.pdp import flatten_to_provided_attributes, strip_none
 from axiomatics_ai.rag.caq_to_ir import caq_to_ir
 from axiomatics_ai.rag.ir_to_vectorstore_filter import (
@@ -75,7 +76,8 @@ def compute_filter(
     """Reverse-query the PDP for the caller and render the result for the store.
 
     Emits one ``retrieval`` decision event (``deny_all`` / ``filtered`` / ``unfiltered``),
-    grouped with the reverse query's transport events. Fails closed (unless ``fail_open``)
+    grouped with the reverse query's transport events. In shadow mode the filter is computed
+    and logged, and the search runs unfiltered. Fails closed (unless ``fail_open``)
     whenever no trustworthy filter can be built: no identity, the PDP unreachable, an
     untranslatable condition, or a store with no filter renderer.
 
@@ -90,7 +92,8 @@ def compute_filter(
         FilterOutcome: What to do for the search.
     """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation():
+    shadow = config.shadows("retrieval")
+    with dispatcher.correlation(), shadow_scope(shadow):
         outcome = _compute_filter(
             vectorstore=vectorstore, provider=provider, context=context, config=config, pdp=pdp,
         )
@@ -110,7 +113,9 @@ def compute_filter(
                 decision=decision,
                 environment=strip_none(provider.get_environment(context)),
             )
-        return outcome
+    if shadow:
+        return FilterOutcome(filter_kwargs=None, deny_all=False)   # logged, not applied
+    return outcome
 
 
 def _compute_filter(
@@ -140,7 +145,7 @@ def _compute_filter(
     environment = strip_none(provider.get_environment(context))
     provided = flatten_to_provided_attributes(subject, action, environment)
 
-    bet = pdp.get_constraints(provided_attributes=provided)
+    bet = pdp.partial_evaluation(provided_attributes=provided)
     if bet is None:
         return fail_safe_outcome(config, "PDP constraints unavailable")
 

@@ -10,7 +10,7 @@ a2a-sdk builds — so one implementation covers every framework:
 
     # Google ADK:
     app = to_a2a(my_agent, port=8000)
-    app.add_middleware(A2AAuthZMiddleware, config=AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")))
+    app.add_middleware(A2AAuthZMiddleware, config=AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")))
 
     # AWS Strands:
     app = A2AServer(agent=my_agent).to_starlette_app()
@@ -47,7 +47,7 @@ from collections.abc import Awaitable, Callable
 
 from axiomatics_ai.a2a import _wire
 from axiomatics_ai.a2a._enforce import authorize_invocation
-from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider
+from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, require_config
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ class A2AAuthZMiddleware:
 
     Args:
         app (Any): The wrapped ASGI app (supplied by ``add_middleware``).
-        config (AuthZConfig, optional): The PDP connection, the A2A_INVOCATION action name,
+        config (AuthZConfig): The PDP connection, the A2A_INVOCATION action name,
             fail_open and cache settings, and the context provider
             (``DefaultServerContextProvider`` by default: token claims, unverified).
         agent_name (str, optional): The served agent's identity for the PDP; the request path
@@ -94,7 +94,7 @@ class A2AAuthZMiddleware:
     def __init__(
         self,
         app: Any,
-        config: AuthZConfig | None = None,
+        config: AuthZConfig,
         *,
         agent_name: str | None = None,
         include_message_text: bool = False,
@@ -103,7 +103,7 @@ class A2AAuthZMiddleware:
     ) -> None:
         self.app = app
         self._public_paths = PUBLIC_CARD_PATHS + tuple(public_paths)
-        self.config = config or AuthZConfig()
+        self.config = require_config(config, "A2AAuthZMiddleware")
         self._provider = self.config.context_provider or DefaultServerContextProvider()
         self._agent_name = agent_name
         self._include_message_text = include_message_text

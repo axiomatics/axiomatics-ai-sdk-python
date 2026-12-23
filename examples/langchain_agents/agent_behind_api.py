@@ -57,7 +57,7 @@ from axiomatics_ai import (
     AuthZConfig,
     Claim,
     JwtVerification,
-    PDPConnection,
+    PdpConnection,
     RarMapping,
     create_authorized_agent,
     standard_tool_enforcement,
@@ -96,7 +96,7 @@ def pay_invoice(invoice_id: str, amount: float, creditor: str) -> str:
 
 def build_agent(issuer_url: str):
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement=standard_tool_enforcement(post_invocation=False),
         context_provider=AgentIdentityContextProvider(
             verification=JwtVerification(issuer=issuer_url, audience=AGENT_API),

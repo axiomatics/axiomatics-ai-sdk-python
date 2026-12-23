@@ -14,6 +14,7 @@ from axiomatics_ai import (
     ColumnMaskStrategy,
     EnforcementPoint,
     RecordFilterStrategy,
+    indirect_injection_enricher,
     intent_enricher,
     pii_enricher,
     prompt_injection_enricher,
@@ -72,7 +73,10 @@ def test_raises_when_neither_model_nor_env(monkeypatch):
 
 def test_preset_allowed_points():
     assert prompt_injection_enricher(model="stub/model").spec.allowed_points == {EnforcementPoint.BEFORE_MODEL}
-    assert pii_enricher(model="stub/model").spec.allowed_points == {EnforcementPoint.AFTER_MODEL}
+    assert pii_enricher(model="stub/model").spec.allowed_points == {
+        EnforcementPoint.AFTER_MODEL, EnforcementPoint.AFTER_TOOL,
+    }
+    assert indirect_injection_enricher(model="stub/model").spec.allowed_points == {EnforcementPoint.AFTER_TOOL}
     assert toxicity_enricher(model="stub/model").spec.allowed_points == {
         EnforcementPoint.BEFORE_MODEL, EnforcementPoint.AFTER_MODEL,
     }
@@ -80,7 +84,7 @@ def test_preset_allowed_points():
 
 
 def test_presets_other_than_intent_do_not_cache():
-    for factory in (prompt_injection_enricher, pii_enricher, toxicity_enricher):
+    for factory in (prompt_injection_enricher, indirect_injection_enricher, pii_enricher, toxicity_enricher):
         assert factory(model="stub/model").spec.cache_ttl_seconds == 0
 
 
@@ -107,7 +111,8 @@ def test_intent_defaults():
 def test_intent_is_exported_from_core_and_top_level():
     import axiomatics_ai
     import axiomatics_ai.core as core
-    assert "intent_enricher" in axiomatics_ai.__all__ and "intent_enricher" in core.__all__
+    assert "intent_enricher" in axiomatics_ai.__all__
+    assert "intent_enricher" in core.__all__
     assert core.intent_enricher is intent_enricher
 
 

@@ -8,17 +8,23 @@ hook that raises is isolated and logged; it can never break enforcement.
 
 ## Events
 
-Subclass `AuthzHook` and override only what you need:
+Subclass `AuthZHook` and override only what you need:
 
 | Method | Emitted by | When |
 |---|---|---|
 | `on_pdp_request(e)` / `on_pdp_response(e)` | the PDP client | every wire call: endpoint, URL, protocol, latency, status, error. Transport level; use for latency and error dashboards |
-| `on_decision(e)` | each enforcement point | the semantic outcome: `surface`, `enforcement_point`, subject / action / resource / `environment`, a coarse `decision`, a `cached` flag, a `timestamp` (epoch seconds). A cache hit emits a decision with no transport event |
+| `on_decision(e)` | each enforcement point | the semantic outcome: `surface`, `enforcement_point`, subject / action / resource / `environment`, a coarse `decision`, a `cached` flag, a `timestamp` (epoch seconds), the `acting_agent`, `shadow` (decided but not enforced, see [Shadow mode](configuration.md#shadow-mode)), `duration_ms`. A cache hit emits a decision with no transport event |
 | `on_enrichment(e)` | content guards | one LLM enricher ran: point, enricher, content, attributes produced, availability, latency |
 | `on_invalidation(e)` | `config.invalidate_decisions()` | cached decisions were dropped: the `subject` attributes that selected them (empty = all), how many were `removed`, the `reason`, a `timestamp` ([Agent identity](agent-identity.md#revocation-and-the-decision-cache)) |
 
+`enforcement_point` is an `EnforcementPoint` value (`tool_visibility`, `before_model`, `before_tool`,
+`after_tool`, `after_model`, `a2a_invocation`), `retrieval` for RAG filtering, or `direct` for
+`Authorizer` calls.
+
 Events raised while handling one decision share a `correlation_id`, so transport and decision
-events can be stitched together.
+events can be stitched together. `DecisionEvent.duration_ms` is how long that enforcement step
+had taken when it was decided: the cache or the PDP, and any enricher (LLM) call or synchronous
+human approval before it.
 
 `DecisionEvent.surface` names the path: `langchain_agents`, `google_adk`, `strands`,
 `openai_agents`, `claude_agent`, `langchain_mcp`, `rag`, `fastmcp`, `tool_decorator`,
@@ -39,12 +45,12 @@ with its attribute assignments (for example an approval's `reason` or `ttl`), pl
 Logs every event through the standard `logging` module:
 
 ```python
-from axiomatics_ai import AuthZConfig, LoggingHook, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, LoggingHook, PdpConnection, standard_tool_enforcement
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement=standard_tool_enforcement(),
-    hooks=[LoggingHook()],           # LoggingHook(logger_=..., level=logging.DEBUG) to tune
+    hooks=[LoggingHook()],           # LoggingHook(logger=..., level=logging.DEBUG) to tune
 )
 ```
 
@@ -65,7 +71,7 @@ config = AuthZConfig(..., hooks=[AuditLogHook(hash_chain=True)])
 | `event` | `decision` | `remediation` |
 | `timestamp` | ISO 8601, UTC | same |
 | `correlation_id` | shared with the transport events of the same decision | |
-| `agent_id`, `user_id`, `actor_id`, `agent_name` | lifted from the subject; `agent_name` is the agent or sub-agent in the app that made the call ([Sub-agents](enforcement-points.md#sub-agents)) | |
+| `agent_id`, `user_id`, `actor_id`, `acting_agent` | lifted from the subject; `acting_agent` is the agent or sub-agent in the app that made the call, read from `AuthZConfig.attribute_names.acting_agent` ([Sub-agents](enforcement-points.md#sub-agents)) | |
 | `surface`, `enforcement_point`, `action`, `resource` | what was attempted, where | |
 | `decision`, `cached`, `detail` | as on `DecisionEvent` | |
 | `subject`, `environment` | every attribute sent, including `transaction_id` and any risk, posture or intent attributes | `subject`: the attributes that selected the dropped decisions |
@@ -111,7 +117,25 @@ config = AuthZConfig(..., hooks=[AuditLogHook(hash_chain=True)])
 - **Formats.** Records are the SDK's own JSON. To feed an OCSF pipeline, map them in a callable
   sink, and keep the original record (or its `chain_id`, `seq` and `hash`) so it still verifies.
 
-### Sending to OpenTelemetry
+### Decision spans: `OpenTelemetryHook`
+
+`OpenTelemetryHook` turns each decision into a span named `authz <point>` in the trace that is
+current where it was made (the agent's turn, the tool call), lasting `duration_ms`. Its
+attributes: `axiomatics.surface`, `.enforcement_point`, `.decision`, `.cached`, `.shadow`,
+`.correlation_id`, `.acting_agent`, and `axiomatics.resource.tool_name` (choose others with
+`resource_attributes=`). Subject, environment and arguments stay out: they can hold personal
+data. Needs the `otel` extra (`opentelemetry-api`); you configure the SDK and exporter as usual.
+
+```python
+from axiomatics_ai import AuthZConfig, OpenTelemetryHook
+
+AuthZConfig(..., hooks=[OpenTelemetryHook()])   # tracer_provider=... to use another provider
+```
+
+To carry the trace to the PDP as well, give `PdpConnection(http_client=...)` a client
+instrumented to send `traceparent` (for example with `opentelemetry-instrumentation-httpx`).
+
+### Sending audit records to OpenTelemetry
 
 OpenTelemetry's `LoggingHandler` turns Python log records into OpenTelemetry log records and
 exports them, usually over OTLP to a Collector that forwards them to your backend. Attach it to
@@ -144,9 +168,9 @@ paths may change between releases.
 ## Custom hook
 
 ```python
-from axiomatics_ai import AuthzHook, AuthZConfig, LoggingHook
+from axiomatics_ai import AuthZHook, AuthZConfig, LoggingHook
 
-class DenialCollector(AuthzHook):
+class DenialCollector(AuthZHook):
     def __init__(self):
         self.denials = []
 

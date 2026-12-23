@@ -57,14 +57,14 @@ def _category_attrs(request: dict, category_id: str) -> dict:
     return {}
 
 
-def _run_batch(client, *, subject, action, resource_names=("search_docs",)):
+def _run_batch(client, *, subject, action, resources=("search_docs",)):
     """Trigger a batch check so the stubbed _authorize captures the built request."""
     client.check_permission_batch(
         subject=subject,
         action=action,
-        resource_names=list(resource_names),
+        resources=list(resources),
         environment={},
-        resource_attr_id="tool_name",
+        resource_name_attribute="tool_name",
     )
 
 
@@ -123,11 +123,16 @@ class TestBatchTypedAttributes:
             action={"name": "tool_visibility"},
         )
         attrs = _batch_section_attrs(captured["request"], "AccessSubject")
-        assert attrs["username"]["DataType"] == _STRING and attrs["username"]["Value"] == ["alice"]
-        assert attrs["roles"]["DataType"] == _STRING and attrs["roles"]["Value"] == ["a", "b"]
-        assert attrs["level"]["DataType"] == _INTEGER and attrs["level"]["Value"] == [3]
-        assert attrs["score"]["DataType"] == _DOUBLE and attrs["score"]["Value"] == [0.5]
-        assert attrs["active"]["DataType"] == _BOOLEAN and attrs["active"]["Value"] == [True]
+        assert attrs["username"]["DataType"] == _STRING
+        assert attrs["username"]["Value"] == ["alice"]
+        assert attrs["roles"]["DataType"] == _STRING
+        assert attrs["roles"]["Value"] == ["a", "b"]
+        assert attrs["level"]["DataType"] == _INTEGER
+        assert attrs["level"]["Value"] == [3]
+        assert attrs["score"]["DataType"] == _DOUBLE
+        assert attrs["score"]["Value"] == [0.5]
+        assert attrs["active"]["DataType"] == _BOOLEAN
+        assert attrs["active"]["Value"] == [True]
 
 
 # ── Tool visibility (batch) — provider-controlled action attribute name ────────
@@ -157,7 +162,8 @@ class TestBatchActionAttributeName:
         )
         attrs = _batch_section_attrs(captured["request"], "Action")
         assert attrs["name"]["Value"] == ["browse_tools"]
-        assert attrs["risk_tier"]["DataType"] == _INTEGER and attrs["risk_tier"]["Value"] == [2]
+        assert attrs["risk_tier"]["DataType"] == _INTEGER
+        assert attrs["risk_tier"]["Value"] == [2]
 
 
 # ── Tool visibility (batch) — resource entry still correct ─────────────────────
@@ -166,7 +172,7 @@ class TestBatchResourceEntry:
     def test_resource_name_is_included_in_result(self, monkeypatch):
         client, captured = _capture(monkeypatch)
         _run_batch(client, subject={"username": "alice"}, action={"name": "tool_visibility"},
-                   resource_names=["search_docs"])
+                   resources=["search_docs"])
         resource_attr = _batch_section_attrs(captured["request"], "Resource")["tool_name"]
         assert resource_attr["IncludeInResult"] is True
         assert resource_attr["Value"] == ["search_docs"]
@@ -206,7 +212,8 @@ class TestConfigurableResourceAttrId:
         )
         attrs = _batch_section_attrs(captured["request"], "Resource")
         # The correlation key is renamed; record fields still ride alongside it.
-        assert "row_key" in attrs and "record_hash" not in attrs
+        assert "row_key" in attrs
+        assert "record_hash" not in attrs
         assert attrs["row_key"]["IncludeInResult"] is True
         assert attrs["doc_type"]["Value"] == ["public"]
 
@@ -222,7 +229,8 @@ class TestConfigurableResourceAttrId:
         )
         RecordFilterStrategy(key_attribute="row").apply([{"doc_type": "public"}], ctx)
         attrs = _batch_section_attrs(captured["request"], "Resource")
-        assert "row" in attrs and "record_hash" not in attrs
+        assert "row" in attrs
+        assert "record_hash" not in attrs
         assert attrs["row"]["IncludeInResult"] is True
         # Only the correlation key is IncludeInResult; record fields ride alongside it.
         assert [k for k, a in attrs.items() if a.get("IncludeInResult")] == ["row"]
@@ -287,9 +295,12 @@ class TestRecordFilteringActionAttribute:
             environment={},
         )
         attrs = _batch_section_attrs(captured["request"], "Resource")
-        assert attrs["amount"]["DataType"] == _INTEGER and attrs["amount"]["Value"] == [100]
-        assert attrs["public"]["DataType"] == _BOOLEAN and attrs["public"]["Value"] == [True]
-        assert attrs["tags"]["DataType"] == _STRING and attrs["tags"]["Value"] == ["a", "b"]
+        assert attrs["amount"]["DataType"] == _INTEGER
+        assert attrs["amount"]["Value"] == [100]
+        assert attrs["public"]["DataType"] == _BOOLEAN
+        assert attrs["public"]["Value"] == [True]
+        assert attrs["tags"]["DataType"] == _STRING
+        assert attrs["tags"]["Value"] == ["a", "b"]
 
 
 # ── Single request — shared serialization helper ───────────────────────────────
@@ -309,9 +320,12 @@ class TestSingleRequestTypedAttributes:
         self._check(client, subject={"level": 5, "active": True, "name": "alice"},
                     action={"name": "tool_invocation"})
         attrs = _category_attrs(captured["request"], _SUBJECT_CAT)
-        assert attrs["level"]["DataType"] == _INTEGER and attrs["level"]["Value"] == [5]
-        assert attrs["active"]["DataType"] == _BOOLEAN and attrs["active"]["Value"] == [True]
-        assert attrs["name"]["DataType"] == _STRING and attrs["name"]["Value"] == ["alice"]
+        assert attrs["level"]["DataType"] == _INTEGER
+        assert attrs["level"]["Value"] == [5]
+        assert attrs["active"]["DataType"] == _BOOLEAN
+        assert attrs["active"]["Value"] == [True]
+        assert attrs["name"]["DataType"] == _STRING
+        assert attrs["name"]["Value"] == ["alice"]
 
     def test_list_of_strings_in_resource(self, monkeypatch):
         client, captured = _capture(monkeypatch)
@@ -332,7 +346,8 @@ class TestSingleRequestTypedAttributes:
         client, captured = _capture(monkeypatch)
         self._check(client, action={"name": "read"}, environment={"request_score": 0.25})
         attr = _category_attrs(captured["request"], _ENV_CAT)["request_score"]
-        assert attr["DataType"] == _DOUBLE and attr["Value"] == [0.25]
+        assert attr["DataType"] == _DOUBLE
+        assert attr["Value"] == [0.25]
 
 
 # ── Unsendable values (objects, nested / mixed lists) are dropped ─────────────
@@ -382,7 +397,8 @@ class TestSendableAttributes:
             sendable_attributes({"obj": {"b": 2}, "mixed": [1, "a"]})
         warnings = _warnings(caplog)
         assert len(warnings) == 2
-        assert "'obj'" in warnings[0] and "dict" in warnings[0]
+        assert "'obj'" in warnings[0]
+        assert "dict" in warnings[0]
         assert "'mixed'" in warnings[1]
 
     def test_xacml_category(self, fresh_warnings):
@@ -423,7 +439,7 @@ class TestSendableAttributes:
         client, captured = _capture(monkeypatch)
         client.check_permission_batch(
             subject={"user": "alice", "obj": {"a": 1}}, action={"name": "vis"},
-            resource_names=["a"], environment={"mix": [1, "x"]}, resource_attr_id="tool_name",
+            resources=["a"], environment={"mix": [1, "x"]}, resource_name_attribute="tool_name",
             resource_extra_attrs=[{"meta": {"k": "v"}, "tag": "t"}],
         )
         request = captured["request"]
@@ -444,6 +460,7 @@ class TestSendableAttributes:
             resource={"tool_name": "t", "mix": [1, "a"]}, environment={"ok": True, "nested": [[1]]},
         )
         text = repr(captured["request"])
-        assert "alice" in text and "'ok': True" in text
+        assert "alice" in text
+        assert "'ok': True" in text
         for dropped in ("'obj'", "'mix'", "'nested'"):
             assert dropped not in text

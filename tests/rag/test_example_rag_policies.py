@@ -26,7 +26,7 @@ _CORPUS = [
 
 def _constraints(department: str, level: int) -> dict | None:
     ads = PdpClient(base_url=ADS_URL, timeout=10.0)
-    return ads.get_constraints(provided_attributes=[
+    return ads.partial_evaluation(provided_attributes=[
         {"attribute": "username", "values": ["bob"]},
         {"attribute": "department", "values": [department]},
         {"attribute": "level", "values": [level]},
@@ -39,7 +39,8 @@ def _kept(bet: dict | None):
     from langchain_core.vectorstores import InMemoryVectorStore
 
     result = caq_to_ir(bet)
-    assert result.deny_all is False and result.tree is not None
+    assert result.deny_all is False
+    assert result.tree is not None
     predicate = ir_to_filter_kwargs(result.tree, InMemoryVectorStore(FakeEmbeddings(size=8)))["filter"]
     return sorted(d.page_content for d in _CORPUS if predicate(d))
 

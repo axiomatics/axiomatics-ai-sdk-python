@@ -15,6 +15,7 @@ Each script assumes **ADS is already running** with the listed domain (see the
 | `llm_content_guard.py` | `domain_llm_content_guard.yaml` | Input/output LLM content guards (`BEFORE_MODEL` + `AFTER_MODEL`). |
 | `intent_based_access.py` | `domain_intent.yaml` | Intent-based access control: tool calls checked against the user's classified intent, blocking an injected send. |
 | `human_approval.py` | `domain_human_approval.yaml` | Human approval asked for by the policy: a large payment or a cancellation pauses the graph (`interrupt()`) for your answer. `--approve` / `--reject` answer without a prompt; `--approver` asks through an approver callback instead. |
+| `session_facts.py` | `domain_session_facts.yaml` | Session facts: an obligation records that customer data was read, a context provider sends the session's facts, and the policy then denies email outside the company. |
 | `agent_behind_api.py` | `domain_agent_identity.yaml` | A LangChain agent behind a `/chat` endpoint that verifies the user's access token client-side (`AgentIdentityContextProvider(token_from=...)`) and pays only within the user's approved grant. |
 
 ```bash

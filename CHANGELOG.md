@@ -6,6 +6,137 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-23
+
+### Added
+- **MCP 2026-07-28** — the FastMCP middleware, `@protected_tool` and the gateway's MCP routes
+  serve clients of MCP 2026-07-28 and of the earlier revisions. Human approval on a 2026-07-28
+  connection is asked with an `InputRequiredResult` the client answers by calling again (the
+  sealed `request_state` names the exact call); earlier clients still get an elicitation.
+- **`RecordFilterStrategy(records_key=...)`** — say where the records are: `""` for the result
+  itself, or a dotted path such as `"data.results"`.
+- **OAuth client credentials to the PDP** — `PdpConnection(oauth=OAuthClientCredentials(token_url,
+  client_id, client_secret, scope=...))`: the token is cached, renewed before it expires and
+  fetched again once on a 401. The token URL must be HTTPS; a refused credential raises
+  `PdpRequestError` (never masked by `fail_open`).
+- **Retries to the PDP** — `PdpConnection(retries=2, retry_backoff_seconds=0.2)`: a decision
+  request is sent again after a connection error, a timeout, a 5xx or a 429 (honouring
+  `Retry-After` up to 5 s), then fails closed. Other 4xx answers are not retried.
+- **`Authorizer.decide()`** — returns an `AuthorizationResult`: `permitted`, the PDP's own
+  `decision`, its `obligations` and `advice`. `is_permitted` is `decide(...).permitted`.
+- **Identity providers** — `AgentIdentityContextProvider(claim_map=...)` says where the user,
+  client and scopes are; `ClaimMap.entra()`, `ClaimMap.okta()` and `ClaimMap.keycloak()` are
+  ready-made (roles, groups and tenant included).
+- **Public names** — `default_resource` (the default providers' resource, for a custom
+  provider), `PermittedNames`, `axiomatics_ai.a2a.extract_skill_hint`, and the `xacml` /
+  `authzen` request builders under the stable `axiomatics_ai.core.pdp` path.
+- **Decision events** — a batch event's `detail` has each name's own result (`results`), and
+  `answered: False` when `fail_open` decided some of them; `DecisionEvent.acting_agent` names the
+  agent or sub-agent that made the call.
+- **Shadow mode** — `AuthZConfig(mode="shadow")`, or `Enforcer(mode="shadow")` /
+  `RetrievalConfig(mode="shadow")` for one point: the PDP is asked and every decision event is
+  emitted, marked `shadow`, but nothing is enforced; obligations are logged, their handlers not
+  run, and nobody is asked for approval.
+- **Tool output guards** — `Enforcer(guarded_tools=[...], enrichers=[...])` at `AFTER_TOOL`:
+  the enrichers classify the listed tools' output (after the strategy) and the PDP decides; a
+  deny withholds it. `guard_max_chars` (default 20,000) leaves longer output unclassified, so
+  `on_unavailable` applies. New preset `indirect_injection_enricher`; `pii_enricher` also runs
+  at `AFTER_TOOL`.
+- **Tool definition hashes** — `AttributeNames(tool_definition_hash="tool_definition_hash")`
+  sends the SHA-256 of each tool's RFC 8785 canonical definition (name, description, input
+  schema) at tool visibility and invocation, so a policy can deny a tool changed since it was
+  reviewed. Same-named tools with different definitions are denied. Not on the Claude Agent SDK
+  path.
+- **deepagents skills** — file tool calls that can read a skill carry `skill_name`
+  (`AttributeNames.skill`; a directory search carries every skill it covers), and skills pinned
+  through `pinned_skills` are decided as a read of their `SKILL.md`; a denied one is not loaded.
+- **`OpenTelemetryHook`** — one span per decision, in the current trace (`otel` extra), and
+  `DecisionEvent.duration_ms`; `AuditLogHook` records both `shadow` and `duration_ms`.
+- **Session facts example** — `examples/langchain_agents/session_facts.py`: an obligation records
+  a fact, a context provider sends the session's facts, the policy denies on them.
+- **Gateway LLM routes** (experimental) — `Route(protocol="openai")` fronts an OpenAI-compatible
+  API (Chat Completions and Responses; OpenAI, Azure OpenAI with `upstream_api_key_header=
+  "api-key"`, OpenRouter, Gemini, LiteLLM, vLLM, Ollama), `Route(protocol="anthropic")`
+  Anthropic's Messages API (Anthropic clients, Claude Code, the Claude Agent SDK), streaming or
+  not. The gateway holds the provider's key (`upstream_api_key`); apps send the user's token as
+  their client's credential. The request's
+  tools are filtered (`TOOL_VISIBILITY`), the model is the resource of a `BEFORE_MODEL`
+  decision (`AttributeNames.model`, `model_name`) with the prompt guard's attributes, and
+  `AFTER_MODEL` guards the answer (a guarded stream is held back until complete). Example:
+  `examples/gateway/llm_client.py`.
+- **Gateway `/health`** — `GatewayConfig.health_path` answers liveness probes; the example
+  Dockerfile's health check uses it.
+- **RAG `in`** — several allowed values become one `in` node, rendered as the store's IN where
+  its LangChain translator declares one (Pinecone, Milvus, PGVector), else as an OR of equals.
+  `expand_in` does the rewrite for other consumers of the tree.
+- **RAG renderers for stores queried without LangChain** — `ir_to_sql` (parameterized),
+  `ir_to_bedrock_kb` (Bedrock Knowledge Bases) and `ir_to_azure_search` (OData).
+
+### Changed (breaking)
+- **`caq_to_ir`** — a comparison with several values under `==` is one `{"cmp": "in"}` node
+  (was an OR of `eq` nodes). Code that walks the tree itself must handle `in`, or call
+  `expand_in` first.
+- **Renames** — `PDPConnection` → `PdpConnection`, `AuthzHook` → `AuthZHook`,
+  `AuthzDecisionCacheWithTTL` → `AuthZDecisionCache`, `to_authorized_fastmcp_server` →
+  `authorized_fastmcp_server`, `to_authorized_vectorstore` → `authorized_vectorstore`,
+  `authorized_claude_options(identity=)` → `context=`, `LangChainAgentAuthZMiddleware(agent_name=)`
+  → `acting_agent=`, `LoggingHook(logger_=)` → `logger=`, `@protected_tool(post_processor=)` →
+  `strategy=`; `PdpClient.get_constraints` → `partial_evaluation`,
+  `get_simplified_constraints` → `partial_evaluation_text`, and the batch parameters
+  `resource_attr_id` → `resource_name_attribute`, `resource_names` → `resources` (as on
+  `Authorizer`).
+- **`config` is required** by every adapter (`authorized_*`, the middlewares, the A2A guards,
+  `configure_authz_decorator`). Passing none raised nothing and enforced nothing; now it is a
+  `TypeError`.
+- **Decision events** — `enforcement_point` is the `EnforcementPoint` value: `before_tool`
+  (was `tool_invocation`), `after_tool` (was `post_invocation`); `direct` for `Authorizer`
+  (was the action name). `retrieval` is unchanged.
+- **`AuditLogHook`** — the record's `acting_agent` (was `agent_name`) follows
+  `AuthZConfig.attribute_names.acting_agent`; the `agent_name_attribute=` argument is gone.
+- **Exports** — `axiomatics_ai` exports `core.__all__` plus the adapters' entry points, loaded on
+  first use (a missing extra names itself). Subpackages no longer re-export core names
+  (`from axiomatics_ai.fastmcp import DefaultServerContextProvider` → `from axiomatics_ai import
+  ...`). `HookDispatcher`, `EnforcementResult` and `EnforcementAction` left the top level (they
+  stay in `axiomatics_ai.core.hooks` / `.enforcement`).
+
+### Changed
+- **fastmcp / tool-decorator / gateway** — the extras require `fastmcp>=4.2,<5` (was `>=3.4.10,<4`),
+  so `mcp` 2.x. A server written for FastMCP 3 may need FastMCP's own upgrade steps.
+- **langchain-mcp** — the extra installs `langchain[mcp]` (LangChain's `langchain.mcp.MCPAdapter`)
+  instead of the archived `langchain-mcp-adapters`. `authorized_mcp_tools` is unchanged.
+- **Extras** — `claude-agent-sdk<0.3`, `langchain-community<0.5`, `langchain-classic` in `rag`
+  (it was only arriving through other packages), `litellm>=1.108.33`. Licence metadata in the
+  PEP 639 form; Python 3.11–3.14 and `Typing :: Typed` classifiers.
+- **Post-invocation** — pydantic models and dataclasses in a tool's data are filtered and masked
+  like dicts (they were passed through unfiltered by `@protected_tool`).
+- **Logging** — a failed PDP request is logged in one line (the traceback only at DEBUG);
+  `LoggingHook` logs the subject and the classified text only at DEBUG.
+- **Correlation ids** of a tool call include the caller, so two callers reusing a call id don't
+  share an audit trail.
+- **Input guard** — checks every user message added since the model last answered, not only the
+  last one (LangChain, Strands, Google ADK), and a blocked prompt is shown to the model as a
+  placeholder on later turns instead of staying in its history.
+- **LangChain middleware** — a rewritten or denied `ToolMessage` keeps the tool's `name`.
+- **OpenAI Agents** — approvals are read from openai-agents 0.27+'s per-agent approval records.
+
+### Security
+- **gateway** — under FastMCP 4 the proxy forwards the caller's headers to the upstream MCP server
+  by default; an MCP route still sends no `Authorization` unless it sets `forward_authorization`.
+- **gateway** — a subclass of `DefaultServerContextProvider` that keeps its `get_subject` (which
+  reads tokens without verifying them) no longer counts as a verifying provider.
+- **Shared Signals** — a token without `kid`, checked against a JWKS holding a key of another
+  type, is no longer an HTTP 500.
+- **PDP connection** — a `base_url` with credentials in it is refused.
+- **CIMD** — a fetch skipped because every fetch slot was busy is no longer remembered for 60 s
+  as a failed document.
+- **Dependencies** — refreshed for advisories in fastmcp (GHSA-rr78-9cpj-xghq: background tasks
+  skipped a mounted server's middleware), litellm, langgraph-checkpoint, starlette,
+  python-multipart, joserfc, dnspython, filelock, opentelemetry-api and orjson (LangChain moved
+  to its maintained fork, meteorjson).
+- **Provenance** — releases are built and uploaded to PyPI by GitHub Actions with Trusted
+  Publishing, so each file carries a PEP 740 attestation of the workflow and commit it was built
+  from. No long-lived PyPI token is used.
+
 ## [0.2.0] - 2026-10-30
 
 ### Added
@@ -323,6 +454,7 @@ Against the pre-release builds shared before the first public release.
 - `ResourceNameAttributes` is renamed `AttributeNames`, and `AuthZConfig.resource_name_attributes`
   is `AuthZConfig.attribute_names`.
 
-[Unreleased]: https://github.com/axiomatics/axiomatics-ai-sdk-python/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/axiomatics/axiomatics-ai-sdk-python/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/axiomatics/axiomatics-ai-sdk-python/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/axiomatics/axiomatics-ai-sdk-python/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/axiomatics/axiomatics-ai-sdk-python/releases/tag/v0.1.0

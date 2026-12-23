@@ -1,7 +1,7 @@
 """
 Example: authorization-filtered RAG inside a FastMCP tool.
 
-A RAG tool searches a vector store wrapped with ``to_authorized_vectorstore``. That wrapper
+A RAG tool searches a vector store wrapped with ``authorized_vectorstore``. That wrapper
 resolves the caller from the *ambient* authorization context — which nothing populates on a
 FastMCP server. ``FastMCPAuthZMiddleware`` closes the gap: its ``on_call_tool`` binds the
 request's ``Authorization`` header into the ambient context for the duration of each call
@@ -59,9 +59,10 @@ from langchain_core.vectorstores import InMemoryVectorStore
 # Allow running directly from the repo root without installing the package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from axiomatics_ai import AuthZConfig, to_authorized_vectorstore
-from axiomatics_ai.fastmcp import DefaultServerContextProvider, FastMCPAuthZMiddleware
-from axiomatics_ai import PDPConnection, RetrievalConfig
+from axiomatics_ai import AuthZConfig, authorized_vectorstore
+from axiomatics_ai import DefaultServerContextProvider
+from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
+from axiomatics_ai import PdpConnection, RetrievalConfig
 
 load_dotenv()
 
@@ -74,7 +75,7 @@ _MCP_PORT = int(os.getenv("MCP_PORT", "8002"))
 # RAG-only backend topology). Leave the flags on in a single-process server to also enforce
 # tool visibility / invocation / post-invocation — RAG filtering works the same either way.
 _config = AuthZConfig(
-    connection=PDPConnection(base_url=_PDP_BASE_URL),
+    connection=PdpConnection(base_url=_PDP_BASE_URL),
     context_provider=DefaultServerContextProvider(),
     retrieval=RetrievalConfig(),  # RAG-only backend: retrieval filtering, no tool enforcement
 )
@@ -94,7 +95,7 @@ _DOCS = [
 _vector_store = InMemoryVectorStore(DeterministicFakeEmbedding(size=32))
 _vector_store.add_documents(_DOCS)
 # One line: every search on this store is now authorization-filtered.
-_vector_store = to_authorized_vectorstore(_vector_store, _config)
+_vector_store = authorized_vectorstore(_vector_store, _config)
 
 
 # ── FastMCP server ────────────────────────────────────────────────────────────

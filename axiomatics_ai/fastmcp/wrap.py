@@ -1,10 +1,10 @@
 """Convenience wrapper for attaching PDP authorization to a FastMCP server.
 
-``to_authorized_fastmcp_server(server, config)`` attaches ``FastMCPAuthZMiddleware(config)`` to
+``authorized_fastmcp_server(server, config)`` attaches ``FastMCPAuthZMiddleware(config)`` to
 an existing FastMCP server and returns the same server, so it reads like the other
-``to_authorized_*`` wrappers::
+``authorized_*`` wrappers::
 
-    mcp = to_authorized_fastmcp_server(FastMCP("my-server"), config)
+    mcp = authorized_fastmcp_server(FastMCP("my-server"), config)
 
 It is exactly equivalent to the explicit form (also supported), just one call::
 
@@ -23,7 +23,7 @@ from axiomatics_ai.core.config import AuthZConfig
 from axiomatics_ai.fastmcp.fastmcp_middleware import FastMCPAuthZMiddleware
 
 
-def to_authorized_fastmcp_server(server: Any, config: AuthZConfig | None = None):
+def authorized_fastmcp_server(server: Any, config: AuthZConfig):
     """Attach ``FastMCPAuthZMiddleware(config)`` to a FastMCP server and return it.
 
     Equivalent to ``server.add_middleware(FastMCPAuthZMiddleware(config))``. To set the
@@ -31,7 +31,7 @@ def to_authorized_fastmcp_server(server: Any, config: AuthZConfig | None = None)
 
     Args:
         server (FastMCP): The server; changed in place.
-        config (AuthZConfig, optional): What to enforce and where the PDP is.
+        config (AuthZConfig): What to enforce and where the PDP is.
 
     Returns:
         FastMCP: ``server``, for chaining.

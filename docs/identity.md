@@ -96,10 +96,10 @@ Server paths read the `Authorization: Bearer` header. To verify the token and se
 attributes, use `AgentIdentityContextProvider`:
 
 ```python
-from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PdpConnection, standard_tool_enforcement
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement=standard_tool_enforcement(),
     context_provider=AgentIdentityContextProvider(
         verification=JwtVerification(issuer="https://idp.example.com", audience="https://tools.example.com"),
@@ -137,7 +137,7 @@ If this process **is** your edge, or you want defence in depth, use
 
 ## Ambient identity for RAG inside a tool
 
-A vector store wrapped with `to_authorized_vectorstore` resolves the caller from an *ambient*
+A vector store wrapped with `authorized_vectorstore` resolves the caller from an *ambient*
 context, so retrieval code inside an agent tool needs no per-call wiring. Client paths populate
 it from the agent's context; on a FastMCP server the middleware binds the request's headers for
 the duration of each tool call; for a plain (non-agent) pipeline use `authz_context(user)`.

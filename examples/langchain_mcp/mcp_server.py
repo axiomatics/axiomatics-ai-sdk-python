@@ -4,7 +4,7 @@ Standalone MCP server for the tool_filtering.py example.
 Run this in a separate terminal (or let tool_filtering.py spawn it via stdio):
     uv run python examples/langchain_mcp/mcp_server.py
 """
-from mcp.server.fastmcp import FastMCP
+from fastmcp import FastMCP
 
 mcp = FastMCP("axio-mcp-example")
 

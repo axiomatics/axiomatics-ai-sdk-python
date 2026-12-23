@@ -86,7 +86,8 @@ def test_every_spec_gets_the_middleware_first_named_after_it(monkeypatch):
     for name, spec in specs.items():
         first = spec["middleware"][0]
         assert isinstance(first, LangChainAgentAuthZMiddleware)
-        assert first.agent_name == name and first.config is CONFIG
+        assert first.acting_agent == name
+        assert first.config is CONFIG
     assert specs["writer"]["middleware"][1] is other          # caller's middleware kept, after ours
 
 
@@ -107,7 +108,7 @@ def test_general_purpose_added_when_missing_with_skills(monkeypatch):
     (gp,) = seen["kwargs"]["subagents"]
     assert gp["name"] == "general-purpose"
     assert gp["skills"] == ["/skills/"]
-    assert _authz_of(gp).agent_name == "general-purpose"
+    assert _authz_of(gp).acting_agent == "general-purpose"
 
 
 def test_general_purpose_added_without_skills_key_when_none(monkeypatch):
@@ -124,7 +125,7 @@ def test_existing_general_purpose_spec_is_not_duplicated(monkeypatch):
     ])
     (gp,) = seen["kwargs"]["subagents"]
     assert gp["description"] == "mine"
-    assert _authz_of(gp).agent_name == "general-purpose"
+    assert _authz_of(gp).acting_agent == "general-purpose"
 
 
 def test_main_agent_middleware_skips_task_output(monkeypatch):
@@ -132,7 +133,8 @@ def test_main_agent_middleware_skips_task_output(monkeypatch):
     create_authorized_deep_agent(config=CONFIG, name="main")
     main = seen["kwargs"]["middleware"][0]
     assert isinstance(main, LangChainAgentAuthZMiddleware)
-    assert main._unchecked_output_tools == {"task"} and main.agent_name == "main"
+    assert main._unchecked_output_tools == {"task"}
+    assert main.acting_agent == "main"
     # sub-agents' own middleware still post-processes everything
     assert _authz_of(seen["kwargs"]["subagents"][0])._unchecked_output_tools == frozenset()
 
@@ -151,7 +153,8 @@ def test_unauthorized_compiled_subagent_is_rejected(monkeypatch):
 def test_compiled_subagent_from_our_factories_is_accepted(monkeypatch):
     built = create_authorized_agent(model=_FakeModel(messages=iter([])), tools=[lookup], config=CONFIG)
     deep = create_authorized_deep_agent(_FakeModel(messages=iter([])), tools=[lookup], config=CONFIG)
-    assert built._axiomatics_authorized is True and deep._axiomatics_authorized is True
+    assert built._axiomatics_authorized is True
+    assert deep._axiomatics_authorized is True
 
     seen = _capture_deep(monkeypatch)
     create_authorized_deep_agent(config=CONFIG, subagents=[
@@ -159,7 +162,8 @@ def test_compiled_subagent_from_our_factories_is_accepted(monkeypatch):
         {"name": "b", "description": "d", "runnable": deep},
     ])
     specs = {s["name"]: s for s in seen["kwargs"]["subagents"]}
-    assert specs["a"]["runnable"] is built and specs["b"]["runnable"] is deep
+    assert specs["a"]["runnable"] is built
+    assert specs["b"]["runnable"] is deep
     assert "middleware" not in specs["a"]                     # passed through untouched
 
 
@@ -176,7 +180,7 @@ def test_create_authorized_agent_passes_name_to_middleware(monkeypatch):
     seen = {}
     monkeypatch.setattr(lc_agents, "create_agent", lambda *a, **k: seen.update(kwargs=k) or SimpleNamespace())
     create_authorized_agent(config=CONFIG, name="x")
-    assert seen["kwargs"]["middleware"][0].agent_name == "x"
+    assert seen["kwargs"]["middleware"][0].acting_agent == "x"
     assert seen["kwargs"]["name"] == "x"                      # still forwarded
 
 
@@ -201,7 +205,8 @@ def test_post_invocation_filters_tool_messages_inside_a_command():
     records = json.dumps([{"id": 1}, {"id": 2}])
     command = Command(update={"messages": [ToolMessage(content=records, tool_call_id="c1")], "other": 1})
     out = middleware._apply_post_invocation(command, _request("list_docs"))
-    assert isinstance(out, Command) and out.update["other"] == 1
+    assert isinstance(out, Command)
+    assert out.update["other"] == 1
     assert json.loads(out.update["messages"][0].content) == []
 
 

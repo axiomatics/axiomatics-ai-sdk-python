@@ -1,21 +1,23 @@
-"""The gateway: a reverse proxy that authorizes A2A and MCP traffic at the wire.
+"""The gateway: a reverse proxy that authorizes A2A, MCP and LLM traffic at the wire.
 
-It sits in front of the agents and servers you run; one gateway can front many A2A agents
-and many MCP servers.
+It sits in front of the agents, servers and model APIs you run; one gateway can front many
+A2A agents, MCP servers and model APIs (OpenAI-compatible, Anthropic).
 
 **Experimental** — not production grade. The gateway will move to its own package; import
 it from ``axiomatics_ai.gateway`` (it is not re-exported from ``axiomatics_ai``).
 
-    from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+    from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
     from axiomatics_ai.gateway import GatewayConfig, Route, build_gateway
 
     cfg = GatewayConfig(
         routes=[
             Route("/billing", "http://billing:9000", protocol="a2a", agent_name="billing-agent"),
             Route("/tools",   "http://mcp:8000/mcp", protocol="mcp"),
+            Route("/llm",     "https://api.openai.com/v1", protocol="openai",
+                  upstream_api_key=os.environ["OPENAI_API_KEY"]),
         ],
         authz=AuthZConfig(
-            connection=PDPConnection(base_url="http://localhost:8080"),
+            connection=PdpConnection(base_url="http://localhost:8080"),
             enforcement=standard_tool_enforcement(),
         ),
     )

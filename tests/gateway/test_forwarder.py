@@ -60,7 +60,8 @@ def test_query_string_survives():
 def test_relays_non_200_status():
     fwd, _ = _forwarder_with_capture(status=503, reply=b"upstream down")
     status, body = drive_asgi(fwd, path="/")
-    assert status == 503 and body == b"upstream down"
+    assert status == 503
+    assert body == b"upstream down"
 
 
 # ── header hygiene ────────────────────────────────────────────────────────────────

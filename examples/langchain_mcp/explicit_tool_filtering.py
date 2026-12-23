@@ -25,28 +25,25 @@ load_dotenv()
 
 from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import PythonStdioTransport
+from langchain.mcp import MCPAdapter
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.langchain_mcp import authorized_mcp_tools
 
 _PDP_BASE_URL = os.getenv("PDP_BASE_URL", "http://localhost:8080")
 _CONFIG = AuthZConfig(
-    connection=PDPConnection(base_url=_PDP_BASE_URL),
+    connection=PdpConnection(base_url=_PDP_BASE_URL),
     enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False),
 )
-_MCP = {"docs-server": {
-    "transport": "stdio",
-    "command": sys.executable,
-    "args": [str(Path(__file__).with_name("mcp_server.py"))],
-}}
+def _docs_server() -> PythonStdioTransport:
+    return PythonStdioTransport(Path(__file__).with_name("mcp_server.py"), python_cmd=sys.executable)
 
 
 async def run_for_user(username: str, question: str) -> None:
-    client = MultiServerMCPClient(_MCP)
 
     # Load, then filter to the tools this user may see — the one explicit call.
-    tools = authorized_mcp_tools(await client.get_tools(), _CONFIG, context={"username": username})
+    tools = authorized_mcp_tools(await MCPAdapter(_docs_server()).list_tools(), _CONFIG, context={"username": username})
     print(f"── {username}: permitted tools = {[t.name for t in tools]}")
 
     agent = create_agent(model=ChatLiteLLM(model=os.getenv("LLM_MODEL")), tools=tools)

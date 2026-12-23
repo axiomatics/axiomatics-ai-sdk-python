@@ -24,7 +24,7 @@ from starlette.routing import Route
 
 from axiomatics_ai.a2a import A2AAuthZMiddleware, A2AClientAuthZ, A2AAuthorizationError
 from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 ADS_URL = "http://localhost:8080"
 
@@ -62,7 +62,7 @@ class TestA2AAgainstRealAds:
     def _server_app(self):
         return A2AAuthZMiddleware(
             _downstream_agent(),
-            AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement(),
+            AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement(),
                         context_provider=HeaderProvider()),
             agent_name="billing-agent",
         )
@@ -104,7 +104,7 @@ class TestA2AAgainstRealAds:
     def test_client_blocks_bob_before_send(self, ads_server):
         app = self._server_app()
         authz = A2AClientAuthZ(
-            AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), context={"username": "bob"}, agent_name="billing-agent"
+            AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), context={"username": "bob"}, agent_name="billing-agent"
         )
 
         async def go():
@@ -113,13 +113,14 @@ class TestA2AAgainstRealAds:
             ) as client:
                 await client.post("/", json=_message_send(), headers={"x-user": "bob"})
 
+        coro = go()
         with pytest.raises(A2AAuthorizationError):
-            asyncio.run(go())
+            asyncio.run(coro)
 
     def test_client_permits_bob_with_refund_and_reaches_agent(self, ads_server):
         app = self._server_app()
         authz = A2AClientAuthZ(
-            AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()),
+            AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()),
             context={"username": "bob"},
             agent_name="billing-agent",
             include_message_text=False,

@@ -57,7 +57,8 @@ def test_invocation_allows_permitted_tool():
 def test_invocation_blocks_denied_tool_with_error():
     az = _authz(FakePdp(allowed_tools={"search_docs"}))
     ret = az.before_tool(FakeTool("send_email"), {"to": "a@b.c"}, FakeContext(ALICE))
-    assert isinstance(ret, dict) and "Access denied" in ret["error"]      # blocked; tool won't run
+    assert isinstance(ret, dict)
+    assert "Access denied" in ret["error"]  # blocked; tool won't run
 
 
 def test_invocation_forwards_args_as_resource_attrs():
@@ -65,7 +66,8 @@ def test_invocation_forwards_args_as_resource_attrs():
     az = _authz(fake)
     az.before_tool(FakeTool("get_account_balance"), {"account_id": "ACC-001"}, FakeContext(ALICE))
     resource = fake.calls[-1]["resource"]
-    assert resource["tool_name"] == "get_account_balance" and resource["account_id"] == "ACC-001"
+    assert resource["tool_name"] == "get_account_balance"
+    assert resource["account_id"] == "ACC-001"
 
 
 # ── post-invocation (after_tool_callback) ───────────────────────────────────────
@@ -152,7 +154,8 @@ def test_authorized_agent_respects_disabled_flags_and_chains_existing():
     authorized_adk_agent(agent, AuthZConfig(enforcement=standard_tool_enforcement(visibility=False, post_invocation=False)))
     assert agent.before_model_callback is None          # visibility disabled → not attached
     assert agent.after_tool_callback is None             # post disabled → not attached
-    assert isinstance(agent.before_tool_callback, list) and existing in agent.before_tool_callback  # chained
+    assert isinstance(agent.before_tool_callback, list)
+    assert existing in agent.before_tool_callback  # chained
 
 
 # ── intent (IBAC): user messages from the session ────────────────────────────────
@@ -246,7 +249,8 @@ def test_before_tool_denies_without_user_messages_fail_closed(monkeypatch):
     fake = FakePdp(permit=True)
     az = _authz(fake, _intent_config())
     ret = az.before_tool(FakeTool("send_email"), {}, FakeContext(ALICE))
-    assert isinstance(ret, dict) and "Access denied" in ret["error"]
+    assert isinstance(ret, dict)
+    assert "Access denied" in ret["error"]
     assert fake.calls == []
 
 
@@ -269,18 +273,18 @@ def test_post_invocation_fail_closed_withholds_plain_text():
 
 def test_post_invocation_skip_is_reported_to_hooks():
     # ADK used to return an unfilterable result silently; it must be auditable like FastMCP.
-    from axiomatics_ai.core.hooks import AuthzHook
+    from axiomatics_ai.core.hooks import AuthZHook
 
     seen = []
 
-    class Recorder(AuthzHook):
+    class Recorder(AuthZHook):
         def on_decision(self, event):
             seen.append(event)
 
     config = AuthZConfig(enforcement=standard_tool_enforcement(), hooks=[Recorder()])
     az = _authz(FakePdp(permit=True), config)
     assert az.after_tool(FakeTool("greet"), {}, FakeContext(ALICE), {"result": "hi"}) is None
-    assert [e.decision for e in seen if e.enforcement_point == "post_invocation"] == ["skipped"]
+    assert [e.decision for e in seen if e.enforcement_point == "after_tool"] == ["skipped"]
 
 
 def test_our_callbacks_run_before_existing_ones():
@@ -296,8 +300,10 @@ def test_our_callbacks_run_before_existing_ones():
         **standard_tool_enforcement(),
         EnforcementPoint.AFTER_MODEL: Enforcer(action_name="after_model"),
     }))
-    assert agent.after_tool_callback[1] is mine and agent.after_tool_callback[0] is not mine
-    assert agent.after_model_callback[1] is mine and agent.after_model_callback[0] is not mine
+    assert agent.after_tool_callback[1] is mine
+    assert agent.after_tool_callback[0] is not mine
+    assert agent.after_model_callback[1] is mine
+    assert agent.after_model_callback[0] is not mine
 
 
 def test_visibility_without_invocation_also_removes_hidden_tools_from_adks_tool_map():

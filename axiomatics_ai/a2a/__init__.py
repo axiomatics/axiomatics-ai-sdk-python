@@ -12,6 +12,7 @@ agnostic (0.3.x and 1.x). Two primitives:
 See the module docstrings (and README.md) for wiring examples per framework.
 """
 from axiomatics_ai.a2a._enforce import A2AAuthorizationError
+from axiomatics_ai.a2a._wire import extract_skill_hint
 from axiomatics_ai.a2a.client import A2AClientAuthZ
 from axiomatics_ai.a2a.server import A2AAuthZMiddleware
 
@@ -19,4 +20,5 @@ __all__ = [
     "A2AAuthZMiddleware",
     "A2AAuthorizationError",
     "A2AClientAuthZ",
+    "extract_skill_hint",
 ]

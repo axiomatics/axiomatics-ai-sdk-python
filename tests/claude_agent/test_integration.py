@@ -18,13 +18,13 @@ import pytest
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.claude_agent.authz import _ClaudeAuthZ
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 ADS_URL = "http://localhost:8080"
 
 
 def _engine(identity):
-    return _ClaudeAuthZ(AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), identity)
+    return _ClaudeAuthZ(AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), identity)
 
 
 @pytest.mark.ads_integration

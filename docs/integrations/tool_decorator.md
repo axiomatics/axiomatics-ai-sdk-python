@@ -2,7 +2,7 @@
 
 The `tool_decorator` path attaches to individual tools on a FastMCP server through the
 `@protected_tool` decorator. It is server side. It enforces one point, `AFTER_TOOL`: the tool
-always executes, and the `post_processor` you pass is always called with the result and is
+always executes, and the `strategy` you pass is always called with the result and is
 responsible for the PDP call and any transformation. Identity comes from the
 `Authorization: Bearer <JWT>` header of the incoming MCP request.
 
@@ -14,14 +14,14 @@ invoked. Then decorate each tool you want post-processed.
 ```python
 from fastmcp import FastMCP
 from axiomatics_ai import (
-    AuthZConfig, ColumnMaskStrategy, PDPConnection, standard_tool_enforcement,
+    AuthZConfig, ColumnMaskStrategy, PdpConnection, standard_tool_enforcement,
     configure_authz_decorator, protected_tool,
 )
 
 # One-time setup — call before any protected tool is invoked
 configure_authz_decorator(
     config=AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
     )
 )
@@ -29,7 +29,7 @@ configure_authz_decorator(
 mcp = FastMCP("my-server")
 
 @mcp.tool()
-@protected_tool(post_processor=ColumnMaskStrategy("dob", "email", "phone"))
+@protected_tool(strategy=ColumnMaskStrategy("dob", "email", "phone"))
 def get_patient_records(patient_id: str) -> list[dict]:
     """ColumnMaskStrategy asks the PDP: Permit → full records; Deny → dob, email, phone masked."""
     return [...]
@@ -44,30 +44,25 @@ uses `AuthZConfig()`. Sync tools run off the event loop thread; async tools are 
 The client needs no SDK code. It passes the JWT in the `Authorization` header:
 
 ```python
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
-client = MultiServerMCPClient({
-    "my-server": {
-        "transport": "streamable_http",
-        "url": "http://localhost:8000/mcp",
-        "headers": {"Authorization": "Bearer <jwt>"},
-    }
-})
-tools = await client.get_tools()
+server = StreamableHttpTransport("http://localhost:8000/mcp", headers={"Authorization": "Bearer <jwt>"})
+tools = await MCPAdapter(server).list_tools()
 ```
 
 ## Enforcement points
 
 | Point | Framework hook used | On Deny |
 |---|---|---|
-| `AFTER_TOOL` | `@protected_tool(post_processor=...)` wrapping the tool function | Decided by the strategy: `ColumnMaskStrategy` masks the named fields, `RecordFilterStrategy` removes the denied records |
+| `AFTER_TOOL` | `@protected_tool(strategy=...)` wrapping the tool function | Decided by the strategy: `ColumnMaskStrategy` masks the named fields, `RecordFilterStrategy` removes the denied records |
 
 Opt-in is per tool, through the decorator, not through `config.enforcement`:
 
-| `post_processor` | Behaviour |
+| `strategy` | Behaviour |
 |---|---|
 | `None` | Tool runs, result returned as-is. The PDP is not called. |
-| Strategy or async callable | Tool runs, `post_processor` called unconditionally. PDP interaction is owned by the strategy. |
+| Strategy or async callable | Tool runs, `strategy` called unconditionally. PDP interaction is owned by the strategy. |
 
 Built-in strategies implement `apply(result, context)` and are run through the SDK's shared
 post-invocation helper, so they emit a post-invocation decision event. A plain async callable
@@ -93,10 +88,10 @@ attribute. To verify the token and send named attributes (`user_id`, `agent_id`,
 ...), set `AgentIdentityContextProvider` ([Agent identity](../agent-identity.md)):
 
 ```python
-from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PDPConnection, configure_authz_decorator
+from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PdpConnection, configure_authz_decorator
 
 configure_authz_decorator(config=AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     context_provider=AgentIdentityContextProvider(
         verification=JwtVerification(issuer="https://idp.example.com", audience="https://records.example.com"),
     ),
@@ -108,7 +103,7 @@ add resource attributes:
 
 ```python
 from axiomatics_ai import (
-    AuthZConfig, DefaultServerContextProvider, PDPConnection,
+    AuthZConfig, DefaultServerContextProvider, PdpConnection,
     configure_authz_decorator, decode_bearer_jwt_unverified, standard_tool_enforcement,
 )
 
@@ -127,7 +122,7 @@ class MyProvider(DefaultServerContextProvider):
 
 configure_authz_decorator(
     config=AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
         context_provider=MyProvider(),
     )
@@ -145,7 +140,7 @@ this process is the edge, or you want defence in depth, use `AgentIdentityContex
 ```python
 configure_authz_decorator(
     config=AuthZConfig(
-        connection=PDPConnection(
+        connection=PdpConnection(
             base_url="http://localhost:8080",
             fail_open=False,          # forwarded to the strategy via PostInvocationContext
             cache_ttl_seconds=300.0,
@@ -164,7 +159,7 @@ configure_authz_decorator(
 - The `AFTER_TOOL` Enforcer's `action_name` is read and used to build the request. If no
   `AFTER_TOOL` Enforcer is configured, the default is `post_invocation`. The tool name is sent
   as `AuthZConfig.attribute_names.tool` (default `tool_name`).
-- `fail_open` on `PDPConnection` is forwarded to the strategy via `PostInvocationContext`; the
+- `fail_open` on `PdpConnection` is forwarded to the strategy via `PostInvocationContext`; the
   strategy applies it when the PDP is unreachable.
 
 Full field reference in [Configuration](../configuration.md#authzconfig-field-reference).
@@ -190,15 +185,15 @@ and [Post-invocation](../post-invocation.md).
 
 ## Post-invocation strategies
 
-`ColumnMaskStrategy` and `RecordFilterStrategy` can be passed directly as `post_processor`:
+`ColumnMaskStrategy` and `RecordFilterStrategy` can be passed directly as `strategy`:
 
 ```python
 from axiomatics_ai import ColumnMaskStrategy, RecordFilterStrategy, protected_tool
 
-@protected_tool(post_processor=ColumnMaskStrategy("dob", "ssn"))
+@protected_tool(strategy=ColumnMaskStrategy("dob", "ssn"))
 def get_employee() -> dict: ...
 
-@protected_tool(post_processor=RecordFilterStrategy())
+@protected_tool(strategy=RecordFilterStrategy())
 def get_records() -> list[dict]: ...
 ```
 
@@ -212,12 +207,12 @@ If you need both `list_tools` filtering and per-tool post-invocation, add
 so the PDP is not called twice for the same tool:
 
 ```python
-from axiomatics_ai import AuthZConfig, EnforcementPoint, Enforcer, PDPConnection
+from axiomatics_ai import AuthZConfig, EnforcementPoint, Enforcer, PdpConnection
 from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
 
 mcp.add_middleware(
     FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement={EnforcementPoint.TOOL_VISIBILITY: Enforcer(action_name="tool_visibility")},  # visibility only; the decorator handles post-invocation
     ))
 )
@@ -234,7 +229,7 @@ key from the environment or `.env`.
 
 | Script | What it shows | Domain file |
 |---|---|---|
-| `masking_server.py` | A FastMCP server whose tools are decorated with `@protected_tool(post_processor=...)`. `ColumnMaskStrategy` masks known PII fields on Deny; a custom `EmailRedactionStrategy` redacts emails in free text. | `examples/policies/domain_tool_decorator_masking.yaml` |
+| `masking_server.py` | A FastMCP server whose tools are decorated with `@protected_tool(strategy=...)`. `ColumnMaskStrategy` masks known PII fields on Deny; a custom `EmailRedactionStrategy` redacts emails in free text. | `examples/policies/domain_tool_decorator_masking.yaml` |
 | `masking_client.py` | A LangChain agent calling the masking server. alice sees full data; bob gets masked and redacted results. | same |
 
 ```bash

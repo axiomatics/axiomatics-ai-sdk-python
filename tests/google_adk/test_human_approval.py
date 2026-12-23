@@ -89,7 +89,8 @@ def _run(config, answer):
 def test_pauses_with_the_approval_request(pdp):
     confirmation, ran = _run(_config(), answer=None)
     payload = confirmation.args["toolConfirmation"]["payload"]
-    assert payload["type"] == "axiomatics.approval_request" and payload["tool_name"] == "pay_invoice"
+    assert payload["type"] == "axiomatics.approval_request"
+    assert payload["tool_name"] == "pay_invoice"
     assert confirmation.args["toolConfirmation"]["hint"] == "Payments over 100 need approval"
     assert ran == []
 
@@ -100,7 +101,8 @@ def test_confirmed_runs_the_tool_after_a_second_pdp_check(pdp):
     assert ran == ["INV-43"]
     assert pdp.environments[-1] == {"approval_granted": True}
     approved = next(e for e in recorder.events if e.decision == "approved")
-    assert approved.detail["approver"] == "manager" and approved.detail["source"] == "interrupt"
+    assert approved.detail["approver"] == "manager"
+    assert approved.detail["source"] == "interrupt"
 
 
 def test_declined_does_not_run_the_tool(pdp):
@@ -112,7 +114,8 @@ def test_declined_does_not_run_the_tool(pdp):
 
 def test_an_approver_answers_without_pausing(pdp):
     confirmation, ran = _run(_config(approver=lambda r: ApprovalDecision(True)), answer=None)
-    assert confirmation is None and ran == ["INV-43"]
+    assert confirmation is None
+    assert ran == ["INV-43"]
 
 
 def test_context_without_confirmation_support_denies(pdp):

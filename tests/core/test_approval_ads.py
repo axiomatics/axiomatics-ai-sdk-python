@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pytest
 
-from axiomatics_ai import AuthZConfig, AuthzHook, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, AuthZHook, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.core.enforcement import authorized_tool_invocation
 from axiomatics_ai.core.pdp import ApprovalConfig, ApprovalDecision, ObligationsAndAdviceConfig
 from tests.conftest import ADS_URL
@@ -18,7 +18,7 @@ ALICE = {"username": "alice"}
 ACTION = {"name": "tool_invocation"}
 
 
-class _Recorder(AuthzHook):
+class _Recorder(AuthZHook):
     def __init__(self):
         self.decisions = []
         self.pdp_calls = 0
@@ -38,7 +38,7 @@ def _config(protocol, answer=None, recorder=None):
         return answer
 
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ADS_URL, protocol=protocol),
+        connection=PdpConnection(base_url=ADS_URL, protocol=protocol),
         enforcement=standard_tool_enforcement(),
         obligations_and_advice=ObligationsAndAdviceConfig(
             approval=ApprovalConfig(approver=approver if answer is not None else None),

@@ -34,7 +34,7 @@ from approval_console import (
     INVOICES, SYSTEM_PROMPT, AuditHook, InvoiceContextProvider, ask_human, list_invoices_text,
 )
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.google_adk import authorized_adk_agent
 
 MODEL = os.getenv("GOOGLE_ADK_LLM_MODEL", os.getenv("LLM_MODEL", "openrouter/openai/gpt-5.6-luna"))
@@ -58,7 +58,7 @@ def cancel_invoice(invoice_id: str) -> str:
 
 def build_agent() -> LlmAgent:
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement=standard_tool_enforcement(visibility=False, post_invocation=False),
         context_provider=InvoiceContextProvider(),
         hooks=[AuditHook()],

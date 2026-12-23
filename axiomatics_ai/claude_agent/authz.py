@@ -4,7 +4,7 @@ Unlike the other MCP-client paths, the Claude Agent SDK has **no ``Agent`` objec
 a ``ClaudeAgentOptions`` to ``query()`` / ``ClaudeSDKClient`` and the SDK drives the Claude Code
 runtime. So authorization is configured on the *options*:
 
-``authorized_claude_options(options, config, *, identity)`` returns a copy of ``options`` with PDP
+``authorized_claude_options(options, config, *, context)`` returns a copy of ``options`` with PDP
 enforcement wired in:
 
 - **BEFORE_MODEL content guard (input hard-block)** → a ``UserPromptSubmit`` hook that runs the
@@ -45,7 +45,7 @@ tool name (so one policy is portable across paths) and the server name as a sepa
 attribute (``AuthZConfig.attribute_names.mcp_server``), so a policy can tell
 ``mcp__trusted__search_docs`` from ``mcp__other__search_docs``.
 
-**Identity** is captured by closure: the callbacks are built bound to the ``identity`` passed to
+**Identity** is captured by closure: the callbacks are built bound to the ``context`` passed to
 ``authorized_claude_options`` (the SDK's hook/permission callbacks carry no app-supplied identity). So
 build one ``ClaudeAgentOptions`` per user (bind-once-per-user); the same options object cannot
 serve different subjects.
@@ -63,7 +63,7 @@ from cachetools import LRUCache
 from claude_agent_sdk import HookMatcher
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint
+from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint, require_config
 from axiomatics_ai.core.enforcement import (
     authorized_tool_invocation,
     denial_message,
@@ -233,7 +233,7 @@ class _ClaudeAuthZ:
         ``on_unrecognized_output="fail_closed"``, or None for no change.
         """
         post_enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if post_enforcer is None or post_enforcer.strategy is None:
+        if post_enforcer is None or not post_enforcer.processes_output(tool_name):
             return None
         ctx = self._ctx
         resolved = resolve_authz_context(self._provider, ctx)
@@ -348,9 +348,9 @@ def _build_post_tool_use_hook(engine: _ClaudeAuthZ):
 
 def authorized_claude_options(
     options: Any,
-    config: AuthZConfig | None = None,
+    config: AuthZConfig,
     *,
-    identity: dict[str, Any] | None,
+    context: dict[str, Any] | None,
 ):
     """Return a copy of ``ClaudeAgentOptions`` with authorization wired in.
 
@@ -362,16 +362,16 @@ def authorized_claude_options(
 
     Args:
         options (ClaudeAgentOptions): The options to copy.
-        config (AuthZConfig, optional): What to enforce and where the PDP is.
-        identity (dict[str, Any] | None): The caller's identity, handed to the config's
+        config (AuthZConfig): What to enforce and where the PDP is.
+        context (dict[str, Any] | None): The caller's identity, handed to the config's
             context provider (``DefaultClientContextProvider`` by default). It is captured by
             closure, so build one options object per user.
 
     Returns:
         ClaudeAgentOptions: The copy, with the hooks added.
     """
-    config = config or AuthZConfig()
-    engine = _ClaudeAuthZ(config, _as_dict(identity))
+    config = require_config(config, "authorized_claude_options")
+    engine = _ClaudeAuthZ(config, _as_dict(context))
     for point in _UNSUPPORTED_POINTS:
         if config.enforces(point):
             logger.warning(

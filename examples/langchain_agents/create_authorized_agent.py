@@ -27,7 +27,7 @@ from langchain_litellm import ChatLiteLLM
 from langchain.tools import tool
 
 from axiomatics_ai import AuthZConfig, create_authorized_agent
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 
 @tool
@@ -64,7 +64,7 @@ def ask(agent, prompt, *, username):
 def main():
     ads_url = os.getenv("PDP_BASE_URL", "http://localhost:8080")
     # ADS must already be running with domain_all_authz_enabled.yaml loaded (see docs/running-ads.md)
-    config = AuthZConfig(connection=PDPConnection(base_url=ads_url), enforcement=standard_tool_enforcement())
+    config = AuthZConfig(connection=PdpConnection(base_url=ads_url), enforcement=standard_tool_enforcement())
 
     # THE one-line integration — the factory injects the authz middleware; LoggingMiddleware is
     # preserved after it. Everything else (model, tools) is forwarded to create_agent.

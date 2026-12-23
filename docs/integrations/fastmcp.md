@@ -9,14 +9,19 @@ identity for authorization-filtered retrieval inside tools. Identity comes from 
 > **stdio not supported.** There is no per-request HTTP object in stdio mode. Use the
 > client-side [langchain_mcp](langchain_mcp.md) path for stdio setups.
 
+> **FastMCP 4.2 or later.** The `fastmcp` extra requires `fastmcp>=4.2,<5`, which serves clients
+> of MCP 2026-07-28 and of the earlier revisions from the same server: each connection gets the
+> newest revision both sides speak. A server written for FastMCP 3 may need a few changes (see
+> FastMCP's "Upgrading from FastMCP 3" guide); the SDK's own API is the same for both revisions.
+
 ## Attach
 
-`to_authorized_fastmcp_server(server, config)` attaches the middleware and returns the same
+`authorized_fastmcp_server(server, config)` attaches the middleware and returns the same
 server:
 
 ```python
 from fastmcp import FastMCP
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement, to_authorized_fastmcp_server
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement, authorized_fastmcp_server
 
 mcp = FastMCP("my-server")
 
@@ -26,9 +31,9 @@ def search_docs(query: str) -> str:
     return "..."
 
 # One call — attaches the authorization middleware and returns the server.
-mcp = to_authorized_fastmcp_server(
+mcp = authorized_fastmcp_server(
     mcp,
-    AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
+    AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
 )
 
 if __name__ == "__main__":
@@ -47,16 +52,11 @@ The client carries no SDK code. It passes the JWT in the `Authorization` header 
 filters transparently:
 
 ```python
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
-client = MultiServerMCPClient({
-    "my-server": {
-        "transport": "streamable_http",
-        "url": "http://localhost:8000/mcp",
-        "headers": {"Authorization": "Bearer <jwt>"},
-    }
-})
-tools = await client.get_tools()  # already filtered server-side
+server = StreamableHttpTransport("http://localhost:8000/mcp", headers={"Authorization": "Bearer <jwt>"})
+tools = await MCPAdapter(server).list_tools()  # already filtered server-side
 ```
 
 ## Enforcement points
@@ -66,7 +66,7 @@ tools = await client.get_tools()  # already filtered server-side
 | `TOOL_VISIBILITY` | `on_list_tools` | The tool is removed from the `tools/list` response. |
 | `BEFORE_TOOL` | `on_call_tool`, before the tool runs | The call fails with a `ToolError` (`Access denied: not authorized to call '<tool>'.`). |
 | `AFTER_TOOL` | `on_call_tool`, after the tool returns | The configured strategy filters or masks the records in the result. Default: `RecordFilterStrategy()`. |
-| Retrieval (`RetrievalConfig`) | `on_call_tool` binds the caller's identity around the call | A vector store wrapped with `to_authorized_vectorstore` filters per user. See [RAG inside a tool](#rag-inside-a-tool-ambient-identity). |
+| Retrieval (`RetrievalConfig`) | `on_call_tool` binds the caller's identity around the call | A vector store wrapped with `authorized_vectorstore` filters per user. See [RAG inside a tool](#rag-inside-a-tool-ambient-identity). |
 
 Each point is active only when its `Enforcer` is configured. The middleware intercepts only
 `tools/list` and `tools/call`, so `BEFORE_MODEL`, `AFTER_MODEL`, and `A2A_INVOCATION` are not
@@ -94,12 +94,22 @@ mcp.add_middleware(FastMCPAuthZMiddleware(
 ## Human approval
 
 When the policy asks for a human's approval ([Obligations and human approval](../human-approval.md))
-and no `approver` is configured, the middleware asks the **MCP client's user** with an
-elicitation during the tool call (form mode: approve or reject), then checks the answer with
-the PDP. **The client must support elicitation** (FastMCP `Client(elicitation_handler=...)`,
-langchain-mcp-adapters `Callbacks(on_elicitation=...)`); a client that doesn't, a decline or a
-cancel is a rejection. The elicitation needs a live session with the client for the length of
-the call.
+and no `approver` is configured, the middleware asks the **MCP client's user** to approve or
+reject the call, then checks the answer with the PDP. How it asks depends on the revision the
+client speaks:
+
+- **MCP 2025-11-25 and earlier**: an elicitation during the tool call (form mode). It needs a
+  live session with the client for the length of the call.
+- **MCP 2026-07-28**, which has no server-to-client requests: the call returns an
+  `InputRequiredResult` holding the same question, and the client answers by calling the tool
+  again with the answer. The server's `request_state` names the exact call (tool and
+  arguments) and is sealed by FastMCP, so an answer is only taken for the call it was asked
+  about. Behind several server replicas, give FastMCP a shared `request_state_security` key, or
+  an answer that reaches another replica is asked again.
+
+**The client must support elicitation** (FastMCP `Client(elicitation_handler=...)`; LangChain's
+`MCPAdapter` answers with a LangGraph interrupt). A client that doesn't, a decline or a cancel is a
+rejection.
 
 ## Identity
 
@@ -120,7 +130,8 @@ keeps its default behaviour.
 
 ```python
 import jwt  # pip install PyJWT
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
 # In a real application the JWT would come from your IdP (OAuth2 / OIDC flow).
 # For testing you can create one manually:
@@ -130,14 +141,8 @@ token = jwt.encode(
     algorithm="RS256",
 )
 
-client = MultiServerMCPClient({
-    "my-server": {
-        "transport": "streamable_http",
-        "url": "http://localhost:8000/mcp",
-        "headers": {"Authorization": f"Bearer {token}"},
-    }
-})
-tools = await client.get_tools()
+server = StreamableHttpTransport("http://localhost:8000/mcp", headers={"Authorization": f"Bearer {token}"})
+tools = await MCPAdapter(server).list_tools()
 ```
 
 **Server side** — verifying the token (when this process is the edge, or for defence in depth):
@@ -145,11 +150,11 @@ tools = await client.get_tools()
 ```python
 from axiomatics_ai import (
     AgentIdentityContextProvider, AuthZConfig, FastMCPAuthZMiddleware, JwtVerification,
-    PDPConnection, standard_tool_enforcement,
+    PdpConnection, standard_tool_enforcement,
 )
 
 mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement=standard_tool_enforcement(),
     context_provider=AgentIdentityContextProvider(
         verification=JwtVerification(issuer="https://idp.example.com", audience="https://tools.example.com"),
@@ -169,7 +174,7 @@ The standard tool points, spelled out:
 
 ```python
 AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement={
         EnforcementPoint.TOOL_VISIBILITY: Enforcer(action_name="tool_visibility"),
         EnforcementPoint.BEFORE_TOOL:     Enforcer(action_name="tool_invocation"),
@@ -222,7 +227,7 @@ With `protocol="authzen"` the same attributes go out as AuthZEN requests instead
 
 ## RAG inside a tool (ambient identity)
 
-If a tool searches a vector store wrapped with [`to_authorized_vectorstore`](rag.md), that
+If a tool searches a vector store wrapped with [`authorized_vectorstore`](rag.md), that
 wrapper resolves the caller from the *ambient* authorization context — which nothing populates
 on a FastMCP server. `FastMCPAuthZMiddleware` bridges this automatically: on every `tools/call`
 it binds the request's `Authorization` header into the ambient context for the duration of the
@@ -234,14 +239,14 @@ filtering works whether or not the other enforcement points are on.
 
 ```python
 from axiomatics_ai import (
-    AuthZConfig, DefaultServerContextProvider, FastMCPAuthZMiddleware, PDPConnection,
-    RetrievalConfig, to_authorized_vectorstore,
+    AuthZConfig, DefaultServerContextProvider, FastMCPAuthZMiddleware, PdpConnection,
+    RetrievalConfig, authorized_vectorstore,
 )
 
-config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"),
+config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"),
                      context_provider=DefaultServerContextProvider(),
                      retrieval=RetrievalConfig())
-vector_store = to_authorized_vectorstore(vector_store, config)  # wrap once
+vector_store = authorized_vectorstore(vector_store, config)  # wrap once
 
 @mcp.tool()
 def search_documentation(query: str) -> str:
@@ -266,7 +271,7 @@ mcp.add_middleware(FastMCPAuthZMiddleware(config))
 ```python
 # Backend RAG server behind the gateway: identity only, no re-enforcement.
 FastMCPAuthZMiddleware(AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     context_provider=DefaultServerContextProvider(),
     retrieval=RetrievalConfig(),   # RAG-only backend: retrieval filtering, no tool enforcement
 ))
@@ -276,7 +281,7 @@ FastMCPAuthZMiddleware(AuthZConfig(
 > arrives with no (or an unverified) `Authorization` header, the bound subject is empty; when the
 > subject is missing some attributes the policy needs, those attributes are unbound. In both
 > cases retrieval **fails closed** (no documents) unless you set
-> `AuthZConfig(connection=PDPConnection(fail_open=True))` — the SDK never leaves the search
+> `AuthZConfig(connection=PdpConnection(fail_open=True))` — the SDK never leaves the search
 > unfiltered on a missing/partial identity.
 >
 > A subject-presence check in policy (e.g. `stringBagSize(user.name) == 0`) works for the
@@ -305,7 +310,7 @@ from the environment / `.env`.
 |---|---|---|
 | `authz_server.py` | [`domain_mcp_tool_visibility.yaml`](../../examples/policies/domain_mcp_tool_visibility.yaml) | Server-side enforcement via `FastMCPAuthZMiddleware` — alice sees all tools, bob only `search_docs`. |
 | `authz_client.py` | [`domain_mcp_tool_visibility.yaml`](../../examples/policies/domain_mcp_tool_visibility.yaml) | A LangChain agent connecting as alice and bob to the protected server above, showing filtered tool lists. |
-| `to_authorized_server.py` | [`domain_all_authz_enabled.yaml`](../../examples/policies/domain_all_authz_enabled.yaml) | The same enforcement attached with the `to_authorized_fastmcp_server(server, config)` wrapper. |
+| `authorized_server.py` | [`domain_all_authz_enabled.yaml`](../../examples/policies/domain_all_authz_enabled.yaml) | The same enforcement attached with the `authorized_fastmcp_server(server, config)` wrapper. |
 | `rag_server.py` | [`domain_rag_retrieval.yaml`](../../examples/policies/domain_rag_retrieval.yaml) | Authorization-filtered RAG inside a FastMCP tool (ambient identity). |
 | `rag_client.py` | [`domain_rag_retrieval.yaml`](../../examples/policies/domain_rag_retrieval.yaml) | A LangChain agent connecting as alice and bob, retrieving different documents from the same tool. |
 | `payments_server.py` | [`domain_agent_identity.yaml`](../../examples/policies/domain_agent_identity.yaml) | A payments server that verifies the caller's OAuth access token (`AgentIdentityContextProvider`) and allows a payment only within the user's approved RAR grant. |

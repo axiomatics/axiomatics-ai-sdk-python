@@ -50,6 +50,28 @@ config = AuthZConfig(
 Attribute values arrive as the PDP sent them. ADS sends every value as a string (`"300"`), and
 an attribute assigned more than once becomes a list.
 
+### Session facts
+
+A decision can depend on what happened earlier in the session ("once customer data was read,
+no email leaves the company"). The PDP keeps no state between requests, so the app does, with
+two pieces of code: an **obligation handler** records a fact when the PDP asks for it (Permit
+`read_customer_record` with obligation `record-session-fact`, `fact = read_customer_data`), and
+a **context provider** sends the session's facts with every request (`session_facts`), which
+the policy reads. `examples/langchain_agents/session_facts.py` with
+`examples/policies/domain_session_facts.yaml` shows it end to end. Mind:
+
+- **Record facts in an obligation handler, not a hook.** A hook's error is logged and ignored,
+  so a store that fails there loses the fact silently; a handler that fails denies the call.
+- **The session id comes from the app** (the login session), never from the model or a client
+  header: a new id starts with no facts.
+- **Parallel tool calls are decided at the same time**: a fact one of them records is not seen
+  by the other. Turn parallel tool calls off where a fact must gate a later call.
+- **A fact is recorded when the call is permitted**, before the tool runs (or fails).
+- **A call paused for approval** (the obligation form) is not decided again when it resumes, so
+  a fact recorded meanwhile doesn't reach it.
+- The decision cache keys on the environment, so new facts are never answered from a cached
+  decision.
+
 ## Human approval
 
 ### Two ways to write the policy
@@ -163,7 +185,7 @@ Without an approver, the SDK uses the framework's own pause and resume:
 | [Strands](integrations/strands.md) | an interrupt named `axiomatics-approval`; `stop_reason == "interrupt"` | `agent([{"interruptResponse": {"interruptId": ..., "response": {"approved": True}}}])` |
 | [OpenAI Agents](integrations/openai_agents.md) | the SDK's own approval flow: `needs_approval` also asks the PDP, and `result.interruptions` holds the call | `state = result.to_state(); state.approve(item)` / `state.reject(item)`; `Runner.run(agent, state)` |
 | [Claude Agent SDK](integrations/claude_agent.md) | none: only the approver can approve (the `PreToolUse` hook waits for it) | — |
-| [FastMCP](integrations/fastmcp.md) (server) | asks the MCP client's user with an **elicitation** (approve / reject) | the client's elicitation handler answers. The client must support elicitation. |
+| [FastMCP](integrations/fastmcp.md) (server) | asks the MCP client's user (approve / reject): an **elicitation** on MCP 2025-11-25 and earlier, an `InputRequiredResult` on 2026-07-28 | the client's elicitation handler answers; on 2026-07-28 the client calls the tool again with the answer. The client must support elicitation. |
 
 The pause carries the request as JSON (`ApprovalRequest.to_payload()`): `type`
 (`"axiomatics.approval_request"`), `request_id`, `tool_name`, `args`, `reason`, `reasons`, `ttl_seconds`. It

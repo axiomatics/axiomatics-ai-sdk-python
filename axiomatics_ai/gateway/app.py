@@ -18,14 +18,20 @@ layers:
         middleware (operates on parsed MCP messages — needed for response-phase tools/list
         filtering and post-invocation). ``.http_app()`` is the resulting ASGI app.
 
-Both reuse existing, tested middleware — the gateway adds no new enforcement code. Identity
+  - LLM route (``openai`` / ``anthropic``) → ``LlmRoute(target_url)``
+        Authorizes model requests (OpenAI Chat Completions and Responses, Anthropic Messages)
+        on their JSON: tool filtering, the model as the resource, the content guards; see
+        ``gateway.llm``.
+
+A2A and MCP reuse existing, tested middleware; the LLM routes reuse the core decision
+functions. ``GatewayConfig.health_path`` (``/health``) answers liveness probes. Identity
 comes from the caller's headers (``Authorization: Bearer`` JWT), through a context provider
 that verifies the token (see ``GatewayConfig``). One gateway can carry many MCP routes and
 many A2A routes.
 
     cfg = GatewayConfig(
         routes=[Route(...), ...],
-        authz=AuthZConfig(connection=PDPConnection(base_url=...), enforcement=standard_tool_enforcement()),
+        authz=AuthZConfig(connection=PdpConnection(base_url=...), enforcement=standard_tool_enforcement()),
     )
     app = build_gateway(cfg)
 """
@@ -36,11 +42,15 @@ import copy
 from typing import Any
 
 from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 from starlette.routing import Mount
+from starlette.routing import Route as StarletteRoute
 
 from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider
 from axiomatics_ai.gateway.config import GatewayConfig, Route
 from axiomatics_ai.gateway.forwarder import HttpForwarder
+from axiomatics_ai.gateway.llm import LlmRoute
 
 # Protocol middleware is imported lazily inside each builder so a gateway only pulls in the
 # dependencies for the protocols it actually routes (e.g. an A2A-only gateway needs no
@@ -77,10 +87,17 @@ def _mcp_upstream(route: Route):
     target = route.target_url
     if route.forward_authorization or not (isinstance(target, str) and target.startswith("http")):
         return target
+    from dataclasses import replace
+
+    from fastmcp.client.transports.base import TransportOptions
     from fastmcp.client.transports.http import StreamableHttpTransport
 
     class _NoTokenPassthroughTransport(StreamableHttpTransport):
-        forward_incoming_headers = property(lambda self: False, lambda self, value: None)
+        # The proxy asks every backend connection to forward the caller's headers (token
+        # included, since the gateway's own check is not FastMCP auth); this one never does.
+        def connect_session(self, *, transport_options: TransportOptions | None = None, **kwargs):
+            options = replace(transport_options or TransportOptions(), forward_incoming_headers=False)
+            return super().connect_session(transport_options=options, **kwargs)
 
     return _NoTokenPassthroughTransport(target)
 
@@ -141,13 +158,23 @@ def _build_a2a_subapp(route: Route, authz: AuthZConfig, forwarder: HttpForwarder
     )
 
 
+def _health(request: Request) -> JSONResponse:   # sync: Starlette runs it in its thread pool
+    return JSONResponse({"status": "ok"})
+
+
 def _require_verified_tokens(config: GatewayConfig) -> None:
     """Refuse a gateway whose identity comes from tokens it never verifies.
 
-    Unless the config says authentication happens in front of it.
+    Unless the config says authentication happens in front of it. A subclass of
+    ``DefaultServerContextProvider`` that keeps its ``get_subject`` still reads tokens without
+    verifying them, so only a provider with its own ``get_subject`` counts as verifying.
     """
     provider = config.authz.context_provider
-    if config.allow_unverified_tokens or (provider is not None and type(provider) is not DefaultServerContextProvider):
+    decodes_unverified = provider is None or (
+        isinstance(provider, DefaultServerContextProvider)
+        and type(provider).get_subject is DefaultServerContextProvider.get_subject
+    )
+    if config.allow_unverified_tokens or not decodes_unverified:
         return
     raise ValueError(
         "build_gateway: the gateway reads identity from bearer tokens, and the default context "
@@ -158,12 +185,41 @@ def _require_verified_tokens(config: GatewayConfig) -> None:
     )
 
 
+def _build_subapp(route: Route, config: GatewayConfig, mcp_apps: list, closers: list):
+    """Build one route's enforcing ASGI app; note what the gateway's lifespan must run or close."""
+    if route.protocol == "mcp":
+        sub = _build_mcp_subapp(route, config.authz)
+        mcp_apps.append(sub)
+        return sub
+    if route.protocol == "a2a":
+        forwarder = HttpForwarder(route.target_url, forward_authorization=route.forward_authorization)
+        closers.append(forwarder)
+        return _build_a2a_subapp(route, config.authz, forwarder, config.public_url)
+    if route.protocol in ("openai", "anthropic"):
+        sub = LlmRoute(
+            route.target_url, _route_authz(route, config.authz), protocol=route.protocol,
+            upstream_api_key=route.upstream_api_key, upstream_api_key_header=route.upstream_api_key_header,
+            forward_authorization=route.forward_authorization,
+        )
+        closers.append(sub)
+        return sub
+    raise ValueError(f"Unsupported protocol for route {route.path_prefix!r}: {route.protocol!r}")
+
+
+def _health_route(config: GatewayConfig) -> StarletteRoute:
+    path = config.health_path.rstrip("/") or "/"
+    if any(route.path_prefix.rstrip("/") == path.rstrip("/") for route in config.routes):
+        raise ValueError(f"A route is mounted at the health path {config.health_path!r}; move one of them.")
+    return StarletteRoute(config.health_path, _health, methods=["GET"])
+
+
 def build_gateway(config: GatewayConfig) -> Starlette:
     """Build the gateway ASGI app from a ``GatewayConfig``.
 
     Mounts one enforcing sub-app per route: A2A routes get ``A2AAuthZMiddleware`` in front of a
-    forwarder, MCP routes a FastMCP proxy with ``FastMCPAuthZMiddleware``. The app's lifespan
-    runs the MCP sub-apps' lifespans and closes the forwarders' HTTP clients on shutdown.
+    forwarder, MCP routes a FastMCP proxy with ``FastMCPAuthZMiddleware``, LLM routes an
+    ``LlmRoute``. The app's lifespan runs the MCP sub-apps' lifespans and closes the HTTP
+    clients on shutdown.
 
     Args:
         config (GatewayConfig): The routes and the shared ``AuthZConfig``.
@@ -172,27 +228,20 @@ def build_gateway(config: GatewayConfig) -> Starlette:
         Starlette: The gateway app.
 
     Raises:
-        ValueError: There are no routes, a route's audience needs a verifying provider, or
-            identity would come from unverified tokens (see ``GatewayConfig``).
+        ValueError: There are no routes, a route's audience needs a verifying provider, a
+            route is mounted at the health path, or identity would come from unverified tokens
+            (see ``GatewayConfig``).
     """
     if not config.routes:
         raise ValueError("build_gateway requires GatewayConfig(routes=[...]) with at least one route")
 
-    mounts: list[Mount] = []
+    mounts: list[Any] = []
     mcp_apps: list[Any] = []  # FastMCP http_apps whose lifespans the parent must run
-    forwarders: list[HttpForwarder] = []  # their HTTP clients are closed on shutdown
-
+    closers: list[HttpForwarder | LlmRoute] = []  # their HTTP clients are closed on shutdown
     for route in config.routes:
-        if route.protocol == "mcp":
-            sub = _build_mcp_subapp(route, config.authz)
-            mcp_apps.append(sub)
-        elif route.protocol == "a2a":
-            forwarder = HttpForwarder(route.target_url, forward_authorization=route.forward_authorization)
-            forwarders.append(forwarder)
-            sub = _build_a2a_subapp(route, config.authz, forwarder, config.public_url)
-        else:  # pragma: no cover - guarded by the Literal type
-            raise ValueError(f"Unsupported protocol for route {route.path_prefix!r}: {route.protocol!r}")
-        mounts.append(Mount(route.path_prefix, app=sub))
+        mounts.append(Mount(route.path_prefix, app=_build_subapp(route, config, mcp_apps, closers)))
+    if config.health_path is not None:
+        mounts.insert(0, _health_route(config))
     # After the routes, so a route's own problem (an audience without a verifying provider)
     # is the error reported.
     _require_verified_tokens(config)
@@ -202,8 +251,8 @@ def build_gateway(config: GatewayConfig) -> Starlette:
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
         async with contextlib.AsyncExitStack() as stack:
-            for forwarder in forwarders:
-                stack.push_async_callback(forwarder.aclose)
+            for closer in closers:
+                stack.push_async_callback(closer.aclose)
             for mcp_app in mcp_apps:
                 await stack.enter_async_context(mcp_app.lifespan(app))
             yield

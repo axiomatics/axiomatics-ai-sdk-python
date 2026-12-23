@@ -42,7 +42,7 @@ from axiomatics_ai import (
     EnricherSpec,
     LLMAttributeEnricher,
     LangChainAgentAuthZMiddleware,
-    PDPConnection,
+    PdpConnection,
 )
 from axiomatics_ai.core.hooks import LoggingHook
 
@@ -118,7 +118,7 @@ def main():
     model = os.getenv("LLM_MODEL")
 
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ads_url),
+        connection=PdpConnection(base_url=ads_url),
         enforcement={
             EnforcementPoint.BEFORE_MODEL: Enforcer(
                 action_name="before_model",

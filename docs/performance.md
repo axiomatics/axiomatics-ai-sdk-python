@@ -39,7 +39,7 @@ argument-level decisions are usually fresh.
 ## Latency
 
 A PDP call is one HTTP POST; against a local ADS it is typically a few milliseconds, dominated
-by network. `PDPConnection(timeout=10.0)` bounds the worst case, and a timeout follows the
+by network. `PdpConnection(timeout=10.0)` bounds the worst case, and a timeout follows the
 `fail_open` rule. The transport hooks (`on_pdp_response.latency_ms`) give you the distribution.
 
 Content guards add an LLM call per enricher on the prompt and on the answer. Use a small, fast

@@ -30,7 +30,7 @@ from langchain_litellm import ChatLiteLLM
 from langchain.tools import tool
 
 from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, LoggingHook
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 # Show the hook output. LoggingHook logs at INFO under "axiomatics_ai.hooks".
 logging.basicConfig(level=logging.INFO, format="%(name)s %(levelname)s %(message)s")
@@ -55,7 +55,7 @@ def main():
     ads_url = os.getenv("PDP_BASE_URL", "http://localhost:8080")
 
     # The only change needed to get full observability: hooks=[LoggingHook()].
-    config = AuthZConfig(connection=PDPConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), hooks=[LoggingHook()])
+    config = AuthZConfig(connection=PdpConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), hooks=[LoggingHook()])
 
     model = ChatLiteLLM(model=os.getenv("LLM_MODEL"))
     agent = create_agent(

@@ -18,7 +18,7 @@ from langchain_litellm import ChatLiteLLM
 from langchain.tools import tool
 
 from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 
 @tool
@@ -43,7 +43,7 @@ def main():
     ads_url = os.getenv("PDP_BASE_URL", "http://localhost:8080")
     # ADS must already be running with domain_tool_visibility_only.yaml loaded (see docs/running-ads.md)
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ads_url),
+        connection=PdpConnection(base_url=ads_url),
         enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
     )
 

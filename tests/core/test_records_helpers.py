@@ -40,31 +40,38 @@ def run(payload, **kw):
 
 def test_bare_record_list():
     out, found, seen = run(RECORDS)
-    assert found and seen == [RECORDS] and out == KEPT
+    assert found
+    assert seen == [RECORDS]
+    assert out == KEPT
 
 
 def test_json_string_is_parsed_and_re_serialized():
     out, found, _ = run(json.dumps(RECORDS))
     # Re-serialized, because the caller handed us a string and expects one back.
-    assert found and json.loads(out) == KEPT
+    assert found
+    assert json.loads(out) == KEPT
 
 
 def test_a_container_dict_is_handed_to_the_strategy_whole():
     # Which keys hold records is the strategy's call (RecordFilterStrategy filters each list).
     out, found, seen = run({"results": RECORDS, "total": 2})
-    assert found and seen == [{"results": RECORDS, "total": 2}]
+    assert found
+    assert seen == [{"results": RECORDS, "total": 2}]
     assert out["masked"] is True
 
 
 def test_a_single_dict_is_handed_to_the_strategy():
     out, found, seen = run({"name": "Bob", "ssn": "123"})
-    assert found and seen == [{"name": "Bob", "ssn": "123"}]
+    assert found
+    assert seen == [{"name": "Bob", "ssn": "123"}]
 
 
 def test_result_wrapper_is_unwrapped():
     # ADK and FastMCP wrap a non-object output as {"result": ...}.
     out, found, seen = run({"result": RECORDS})
-    assert found and seen == [RECORDS] and out == {"result": KEPT}
+    assert found
+    assert seen == [RECORDS]
+    assert out == {"result": KEPT}
 
 
 def test_mcp_result_rewrites_structured_content_and_text_together():
@@ -74,7 +81,8 @@ def test_mcp_result_rewrites_structured_content_and_text_together():
         "isError": False,
     }
     out, found, seen = run(payload)
-    assert found and seen == [RECORDS]
+    assert found
+    assert seen == [RECORDS]
     # Both renderings must agree, or a client reading structuredContent sees removed data.
     assert out["structuredContent"] == {"result": KEPT}
     assert json.loads(out["content"][0]["text"]) == KEPT  # the wrapped value, not the wrapper
@@ -94,7 +102,8 @@ def test_mcp_result_of_a_tool_that_returns_json_text_is_not_encoded_twice():
 def test_mcp_result_with_an_object_as_structured_content():
     payload = {"structuredContent": {"patients": RECORDS}, "content": [{"type": "text", "text": "x"}]}
     out, found, seen = run(payload)
-    assert found and seen == [{"patients": RECORDS}]
+    assert found
+    assert seen == [{"patients": RECORDS}]
     assert json.loads(out["content"][0]["text"]) == out["structuredContent"]
 
 
@@ -103,7 +112,8 @@ def test_mcp_text_holding_more_than_structured_content_is_filtered_too():
     payload = {"structuredContent": {"count": 2}, "content": [{"type": "text", "text": json.dumps(RECORDS)}]}
     keep_public = lambda v: [r for r in v if r.get("kind") == "public"] if isinstance(v, list) else v
     out, found = transform_tool_output(payload, keep_public)
-    assert found and out["structuredContent"] == {"count": 2}
+    assert found
+    assert out["structuredContent"] == {"count": 2}
     assert json.loads(out["content"][0]["text"]) == KEPT
 
 
@@ -117,44 +127,56 @@ def test_custom_text_block_renderer_is_used():
 def test_strands_tool_result_text_block():
     payload = {"toolUseId": "t1", "status": "success", "content": [{"text": json.dumps(RECORDS)}]}
     out, found, seen = run(payload)
-    assert found and seen == [RECORDS]
-    assert out["toolUseId"] == "t1" and json.loads(out["content"][0]["text"]) == KEPT
+    assert found
+    assert seen == [RECORDS]
+    assert out["toolUseId"] == "t1"
+    assert json.loads(out["content"][0]["text"]) == KEPT
 
 
 def test_strands_tool_result_json_block():
     payload = {"toolUseId": "t1", "status": "success", "content": [{"json": RECORDS}]}
     out, found, _ = run(payload)
-    assert found and out["content"] == [{"json": KEPT}]
+    assert found
+    assert out["content"] == [{"json": KEPT}]
 
 
 def test_bare_block_list_is_unwrapped_not_treated_as_records():
     # A LangChain ToolMessage's content from an MCP tool: the blocks are not records.
     blocks = [{"type": "text", "text": json.dumps(RECORDS), "id": "lc_1"}]
     out, found, seen = run(blocks)
-    assert found and seen == [RECORDS]
-    assert out[0]["id"] == "lc_1" and json.loads(out[0]["text"]) == KEPT
+    assert found
+    assert seen == [RECORDS]
+    assert out[0]["id"] == "lc_1"
+    assert json.loads(out[0]["text"]) == KEPT
 
 
 def test_lone_block_is_unwrapped():
     # OpenAI Agents' MCP output shape.
     out, found, seen = run({"type": "text", "text": json.dumps(RECORDS)})
-    assert found and seen == [RECORDS] and json.loads(out["text"]) == KEPT
+    assert found
+    assert seen == [RECORDS]
+    assert json.loads(out["text"]) == KEPT
 
 
 def test_non_data_blocks_are_kept_beside_filtered_ones():
     image = {"type": "image", "data": "...", "mimeType": "image/png"}
     out, found, _ = run([image, {"type": "text", "text": json.dumps(RECORDS)}])
-    assert found and out[0] is image and json.loads(out[1]["text"]) == KEPT
+    assert found
+    assert out[0] is image
+    assert json.loads(out[1]["text"]) == KEPT
 
 
 def test_unchanged_output_returns_the_original_object():
     out, found = transform_tool_output(RECORDS, lambda v: v)
-    assert found and out is RECORDS
+    assert found
+    assert out is RECORDS
 
 
 def test_empty_list_is_recognized_without_calling_the_strategy():
     out, found, seen = run([])
-    assert found and out == [] and seen == []
+    assert found
+    assert out == []
+    assert seen == []
 
 
 # ── shapes that carry none ─────────────────────────────────────────────────────────
@@ -172,7 +194,9 @@ def test_empty_list_is_recognized_without_calling_the_strategy():
 def test_payloads_without_data_are_not_found(payload):
     # found=False is the signal callers turn into a skipped (or withheld) decision.
     out, found, seen = run(payload)
-    assert not found and out is payload and seen == []
+    assert not found
+    assert out is payload
+    assert seen == []
 
 
 def test_is_content_blocks():
@@ -191,14 +215,18 @@ def test_is_content_blocks():
 def test_a_list_holding_a_dict_is_handed_to_the_strategy(payload):
     seen = []
     out, found = transform_tool_output(payload, lambda v: seen.append(v) or "filtered")
-    assert found and seen == [payload] and out == "filtered"
+    assert found
+    assert seen == [payload]
+    assert out == "filtered"
 
 
 def test_a_json_string_of_a_mixed_list_is_handed_to_the_strategy():
     payload = [{"id": "a"}, None]
     seen = []
     out, found = transform_tool_output(json.dumps(payload), lambda v: seen.append(v) or [])
-    assert found and seen == [payload] and json.loads(out) == []
+    assert found
+    assert seen == [payload]
+    assert json.loads(out) == []
 
 
 @pytest.mark.parametrize("payload", [
@@ -209,7 +237,9 @@ def test_a_json_string_of_a_mixed_list_is_handed_to_the_strategy():
 ])
 def test_a_list_holding_no_dict_is_unrecognized(payload):
     out, found, seen = run(payload)
-    assert not found and out is payload and seen == []
+    assert not found
+    assert out is payload
+    assert seen == []
 
 
 # ── on_unread_block: blocks next to the data ───────────────────────────────────────
@@ -223,7 +253,8 @@ def test_on_unread_block_replaces_every_block_next_to_data():
         Recorder(),
         on_unread_block=lambda b: unread.append(b) or {"type": "text", "text": "[withheld]"},
     )
-    assert found and unread == [summary, image]
+    assert found
+    assert unread == [summary, image]
     assert out[0] == {"type": "text", "text": "[withheld]"}
     assert json.loads(out[1]["text"]) == KEPT
     assert out[2] == {"type": "text", "text": "[withheld]"}
@@ -233,14 +264,18 @@ def test_on_unread_block_applies_inside_a_strands_result():
     payload = {"toolUseId": "t1", "status": "success",
                "content": [{"text": json.dumps(RECORDS)}, {"text": "note"}]}
     out, found = transform_tool_output(payload, Recorder(), on_unread_block=lambda b: {"text": "x"})
-    assert found and out["content"][1] == {"text": "x"} and out["toolUseId"] == "t1"
+    assert found
+    assert out["content"][1] == {"text": "x"}
+    assert out["toolUseId"] == "t1"
 
 
 def test_on_unread_block_not_called_when_no_block_held_data():
     blocks = [{"type": "text", "text": "sunny"}, {"type": "image", "data": "..."}]
     called = []
     out, found = transform_tool_output(blocks, Recorder(), on_unread_block=called.append)
-    assert not found and out is blocks and called == []
+    assert not found
+    assert out is blocks
+    assert called == []
 
 
 def test_on_unread_block_not_called_when_every_block_held_data():
@@ -248,17 +283,21 @@ def test_on_unread_block_not_called_when_every_block_held_data():
     out, found = transform_tool_output(
         [{"type": "text", "text": json.dumps(RECORDS)}], Recorder(), on_unread_block=called.append,
     )
-    assert found and called == [] and json.loads(out[0]["text"]) == KEPT
+    assert found
+    assert called == []
+    assert json.loads(out[0]["text"]) == KEPT
 
 
 def test_without_on_unread_block_other_blocks_are_kept_as_they_are():
     summary = {"type": "text", "text": "Summary: Bob is classified"}
     out, found, _ = run([{"type": "text", "text": json.dumps(RECORDS)}, summary])
-    assert found and out[1] is summary
+    assert found
+    assert out[1] is summary
 
 
 def test_unread_blocks_returned_unchanged_keep_the_original_list():
     # The data block didn't change and the callback kept the block: "nothing changed" via `is`.
     blocks = [{"type": "text", "text": json.dumps(KEPT)}, {"type": "text", "text": "hi"}]
     out, found = transform_tool_output(blocks, lambda v: v, on_unread_block=lambda b: b)
-    assert found and out is blocks
+    assert found
+    assert out is blocks

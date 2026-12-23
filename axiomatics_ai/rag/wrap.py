@@ -1,11 +1,11 @@
 """Wrap a vector store so its searches are filtered by an external PDP (CAQ reverse query).
 
-``to_authorized_vectorstore(vector_store, config)`` returns the *same* store with its
+``authorized_vectorstore(vector_store, config)`` returns the *same* store with its
 search methods (``similarity_search`` and friends) replaced — on this instance only — by
 wrappers that reverse-query PDP for a metadata filter and push it into each search.
 Nothing global is patched; only stores you explicitly wrap are governed::
 
-    vector_store = to_authorized_vectorstore(vector_store, config)
+    vector_store = authorized_vectorstore(vector_store, config)
 
     # retrieval code is unchanged — including inside agent tools and as_retriever():
     docs = vector_store.similarity_search(query, k=4)
@@ -32,9 +32,12 @@ import contextvars
 import functools
 import inspect
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from axiomatics_ai.rag.filtering import compute_filter, fail_safe_outcome
+
+if TYPE_CHECKING:
+    from axiomatics_ai.core.config import AuthZConfig
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +56,7 @@ def authz_context(context: Any):
     Backed by a contextvar, so it is task-local and safe when one shared store serves many
     concurrent users. Example::
 
-        store = to_authorized_vectorstore(store, config)   # wrap once, shared
+        store = authorized_vectorstore(store, config)   # wrap once, shared
         with authz_context(current_user):
             docs = store.as_retriever().invoke(query)
 
@@ -104,7 +107,7 @@ def _search_method_names(vectorstore: Any) -> list[str]:
 _bypass: contextvars.ContextVar[bool] = contextvars.ContextVar("axio_authz_bypass", default=False)
 
 
-def to_authorized_vectorstore(vectorstore: Any, config=None):
+def authorized_vectorstore(vectorstore: Any, config: AuthZConfig):
     """Wrap a vector store's search methods so every search is filtered by the PDP.
 
     Every public method with ``search`` in its name is wrapped, on this instance only (nothing
@@ -124,14 +127,14 @@ def to_authorized_vectorstore(vectorstore: Any, config=None):
         VectorStore: ``vectorstore``, with its searches wrapped.
 
     Raises:
-        ValueError: ``config`` is missing or doesn't set ``retrieval``, so nothing would be
-            filtered.
+        TypeError: ``config`` is not an ``AuthZConfig``.
+        ValueError: ``config`` doesn't set ``retrieval``, so nothing would be filtered.
     """
-    from axiomatics_ai.core.config import DefaultClientContextProvider
+    from axiomatics_ai.core.config import DefaultClientContextProvider, require_config
 
-    if config is None or config.retrieval is None:
+    if require_config(config, "authorized_vectorstore").retrieval is None:
         raise ValueError(
-            "to_authorized_vectorstore needs AuthZConfig(retrieval=RetrievalConfig(...)); "
+            "authorized_vectorstore needs AuthZConfig(retrieval=RetrievalConfig(...)); "
             "without it the store's searches would not be filtered."
         )
     provider = config.context_provider or DefaultClientContextProvider()

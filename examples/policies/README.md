@@ -17,7 +17,7 @@ decisions. Anything behind that boundary is yours to choose:
 
 - **Any policy language** your PDP evaluates: XACML written by hand or compiled from ALFA,
   Rego, Cedar, YAML rule sets, or a vendor DSL. The SDK never sees the policy, only the decision.
-- **Any PDP** that speaks XACML 3.0 JSON or AuthZEN. Point `PDPConnection` at it and, if it
+- **Any PDP** that speaks XACML 3.0 JSON or AuthZEN. Point `PdpConnection` at it and, if it
   mounts the endpoints at other paths, set `PdpEndpoints`. One exception: retrieval filtering for
   RAG needs partial evaluation, which today only Axiomatics ADS provides.
 
@@ -41,12 +41,13 @@ your PDP takes.
 | `domain_mcp_tool_visibility.yaml` | langchain_mcp examples |
 | `domain_mcp_custom_attrs.yaml` | custom action and resource attribute ids |
 | `domain_llm_content_guard.yaml` | input topic guard and output PII guard, subject-aware |
+| `domain_session_facts.yaml` | session facts: an obligation records a fact, and email outside the company is denied once customer data was read |
 | `domain_intent.yaml` | intent-based access control: tool calls must match the user's classified intent |
 | `domain_human_approval.yaml` | human approval: large payments (Deny + advice) and cancellations (Permit + obligation) need a human's approval |
 | `domain_agent_identity.yaml` | verified agent identity (RFC 9068) and an approved RAR grant (RFC 9396): user, agent, scopes, amount and creditor |
 | `domain_rag_retrieval.yaml` | retrieval filtering (needs the CAQ licence) |
 | `domain_a2a.yaml` | Agent2Agent invocation |
-| `domain_gateway.yaml` | the gateway example (MCP and A2A routes) |
+| `domain_gateway.yaml` | the gateway example (MCP, A2A and LLM routes) |
 | `domain_list_attribute.yaml` | multi-valued attributes |
 | `domain_simple_ui.yaml`, `domain_simple_ui_basic.yaml` | the Streamlit demo |
 | `deployment.yaml` | ADS server settings; `domain.path` selects which domain is loaded |

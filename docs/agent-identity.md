@@ -23,10 +23,10 @@ On the server paths (`fastmcp`, `tool_decorator`, the `a2a` server, `gateway`) t
 server must (RFC 9068 §4) before any of its claims reach the PDP:
 
 ```python
-from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AgentIdentityContextProvider, AuthZConfig, JwtVerification, PdpConnection, standard_tool_enforcement
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     enforcement=standard_tool_enforcement(),
     context_provider=AgentIdentityContextProvider(
         verification=JwtVerification(
@@ -112,9 +112,29 @@ Only mapped values reach the PDP. That keeps the request valid (a JSON object cl
 `address` can't be an attribute) and makes AuthZEN usable, since strict PDPs reject attributes
 the domain doesn't declare.
 
+**Identity providers** put the user and the client in different claims. A `ClaimMap` says where;
+three are ready-made:
+
+| `claim_map=` | `user_id` from | `agent_id` from | `scopes` from | Also mapped | No user when |
+|---|---|---|---|---|---|
+| default (RFC 9068) | `sub` | `client_id` | `scope` / `scp` | | `sub` is the client |
+| `ClaimMap.entra()` | `oid` | `azp` (v1: `appid`) | `scp` | `roles`, `tid` → `tenant_id` | no `scp` (app-only token) |
+| `ClaimMap.okta()` | `uid` | `cid` | `scp` | `groups` | no `uid` |
+| `ClaimMap.keycloak(client_roles_of=None)` | `sub` | `azp` | `scope` | `realm_access.roles` → `roles` (and a client's roles → `client_roles`) | a `service-account-…` user |
+
+```python
+from axiomatics_ai import ClaimMap
+
+AgentIdentityContextProvider(verification, claim_map=ClaimMap.entra())
+
+# Your own: any field can be a dotted path; claims= adds to (and wins over) the map's claims
+ClaimMap(user_id="ext.employee_id", agent_id=("azp", "client_id"), claims={"dept": "department"})
+```
+
 **Derived attributes:** `extra_subject=lambda claims: {...}` adds your own subject attributes
 computed from the claims (e.g. `{"is_admin": "admin" in claims.get("groups", [])}`). To change
-the Client Credentials rule, subclass and override `is_user_present(claims)`.
+the Client Credentials rule, pass `ClaimMap(user_present=...)`: a function of the claims and the
+agent id.
 
 **`preview(claims)`** shows what a claim set turns into, without verifying it or calling the PDP.
 It returns the `subject` and `environment` attributes, and `dropped`, each claim or mapping that

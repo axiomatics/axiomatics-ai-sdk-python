@@ -24,21 +24,27 @@ class FakePdp(FakePdpBase):
             return resource.get("tool_name") in self.allowed_tools
         return self.permit
 
-    def check_permission_batch(self, *, subject, action, resource_names, environment,
-                               resource_attr_id, resource_extra_attrs=None, fail_open=False) -> set[str]:
+    def check_permission_batch(self, *, subject, action, resources, environment,
+                               resource_name_attribute, resource_extra_attrs=None, fail_open=False) -> set[str]:
         if self.allowed_tools is not None:
-            return {n for n in resource_names if n in self.allowed_tools}
-        return set(resource_names) if self.permit else set()
+            return {n for n in resources if n in self.allowed_tools}
+        return set(resources) if self.permit else set()
 
 
 # ── tiny ADK-shaped fakes (duck-typed by authz.py) ──────────────────────────────
 
 class FakeState:
     def __init__(self, data: dict[str, Any]) -> None:
-        self._data = data
+        self._data = dict(data)
 
     def to_dict(self) -> dict[str, Any]:
         return dict(self._data)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._data.get(key, default)
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        self._data[key] = value
 
 
 class FakeContext:

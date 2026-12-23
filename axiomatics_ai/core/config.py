@@ -1,7 +1,7 @@
 """Configuration: what to enforce, where the PDP is, and how identity becomes attributes.
 
 ``AuthZConfig`` is the one object every adapter takes. It holds the PDP connection
-(``PDPConnection``), the decision-based enforcement points (``EnforcementPoint`` →
+(``PdpConnection``), the decision-based enforcement points (``EnforcementPoint`` →
 ``Enforcer``), RAG retrieval filtering (``RetrievalConfig``), the context provider that turns
 the caller's identity into PDP attributes (``ContextProvider``), hooks, and the
 obligations-and-advice handling. Nothing is enforced unless configured.
@@ -14,14 +14,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 
-from axiomatics_ai.core.hooks import AuthzHook, HookDispatcher
+from axiomatics_ai.core.hooks import AuthZHook, HookDispatcher
 from axiomatics_ai.core.pdp import ObligationsAndAdviceConfig, PdpEndpoints
 from axiomatics_ai.core.pdp.obligations import ApprovalMemory, PausedCalls
 from axiomatics_ai.core.post_invocation import PostInvocationStrategy
 
 if TYPE_CHECKING:
     from axiomatics_ai.core.pdp import PdpClient, HealthCheckResult
-    from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
+    from axiomatics_ai.core.cache import AuthZDecisionCache
     from axiomatics_ai.core.llm_enrichment import LLMAttributeEnricher
 
 logger = logging.getLogger(__name__)
@@ -69,16 +69,24 @@ class Enforcer:
         action_overrides (dict[str, str]): Per-tool action names, **AFTER_TOOL only**
             (``{tool_name: action_name}``); others use ``action_name``.
         enrichers (list[LLMAttributeEnricher]): LLM attribute enrichers whose attributes join
-            this point's PDP request (BEFORE_MODEL, AFTER_MODEL, BEFORE_TOOL). The PDP still
-            decides.
+            this point's PDP request (BEFORE_MODEL, AFTER_MODEL, BEFORE_TOOL, and AFTER_TOOL for
+            the ``guarded_tools``). The PDP still decides.
         on_unavailable (str): When an enricher cannot classify: ``"fail_closed"`` (default)
             blocks without asking the PDP; ``"fail_open"`` asks the PDP with the availability
             sentinel, so the policy decides.
         block_message (str | None): The refusal text for blocked content at BEFORE_MODEL /
-            AFTER_MODEL; None uses the point's default.
+            AFTER_MODEL, or for a guarded tool output withheld at AFTER_TOOL; None uses the
+            point's default.
         on_unrecognized_output (str): What happens to tool output the strategy can't inspect
             (plain text, a scalar), **AFTER_TOOL only**: ``"fail_open"`` (default) returns it
             unchanged, with a warning and a ``skipped`` event; ``"fail_closed"`` withholds it.
+        guarded_tools (list[str]): The tools whose output the enrichers classify, **AFTER_TOOL
+            only** (opt in per tool: each classification is an LLM call). The classified text
+            is what the model would see, after the strategy; on a deny it is withheld.
+        guard_max_chars (int): Longer guarded output is not classified (an attacker could pad
+            it past what is checked); it counts as unclassified, and ``on_unavailable`` applies.
+        mode (str | None): ``"shadow"`` asks the PDP and logs the decision without enforcing it
+            at this point; ``"enforce"`` enforces; None (default) follows ``AuthZConfig.mode``.
     """
 
     action_name: str
@@ -88,6 +96,30 @@ class Enforcer:
     on_unavailable: Literal["fail_closed", "fail_open"] = "fail_closed"
     block_message: str | None = None
     on_unrecognized_output: Literal["fail_open", "fail_closed"] = "fail_open"
+    guarded_tools: list[str] = field(default_factory=list)
+    guard_max_chars: int = 20_000
+    mode: Literal["enforce", "shadow"] | None = None
+
+    def __post_init__(self) -> None:
+        _check_mode(self.mode, "Enforcer.mode", optional=True)
+        if self.guard_max_chars < 1:
+            raise ValueError(f"Enforcer.guard_max_chars must be positive; got {self.guard_max_chars}")
+
+    def guards(self, tool_name: str) -> bool:
+        """Whether the enrichers classify ``tool_name``'s output (AFTER_TOOL)."""
+        return bool(self.enrichers) and tool_name in self.guarded_tools
+
+    def processes_output(self, tool_name: str) -> bool:
+        """Whether AFTER_TOOL does anything with ``tool_name``'s output: a strategy or a guard."""
+        return self.strategy is not None or self.guards(tool_name)
+
+
+
+def _check_mode(mode: Any, where: str, *, optional: bool = False) -> None:
+    # A typo must not quietly enforce (or quietly not enforce): refuse it.
+    if mode in ("enforce", "shadow") or (optional and mode is None):
+        return
+    raise ValueError(f"{where} must be 'enforce' or 'shadow'{' or None' if optional else ''}; got {mode!r}")
 
 
 # Default refusal text substituted for blocked content at the content-guard points, when an
@@ -102,7 +134,14 @@ DEFAULT_BLOCK_MESSAGES: dict[EnforcementPoint, str] = {
         "I generated a response, but it was withheld by your organization's authorization "
         "policy and can't be shown."
     ),
+    EnforcementPoint.AFTER_TOOL: (
+        "The tool's output was withheld by your organization's authorization policy."
+    ),
 }
+
+# What a blocked user message becomes in the history the model sees on later turns, so it
+# can't act on it once the conversation moves on.
+BLOCKED_PROMPT_PLACEHOLDER = "[This message was blocked by your organization's authorization policy.]"
 
 _GENERIC_BLOCK_MESSAGE = "This action was blocked by your organization's authorization policy."
 
@@ -123,6 +162,7 @@ def block_message_for(enforcer: Enforcer, point: EnforcementPoint) -> str:
 # Points whose Enforcer runs its enrichers; anywhere else they are never called.
 _POINTS_THAT_RUN_ENRICHERS = frozenset({
     EnforcementPoint.BEFORE_MODEL, EnforcementPoint.AFTER_MODEL, EnforcementPoint.BEFORE_TOOL,
+    EnforcementPoint.AFTER_TOOL,
 })
 
 
@@ -144,6 +184,8 @@ def _enricher_problems(point: EnforcementPoint, enf: Enforcer) -> list[str]:
             problems.append(f"Enricher {spec.name!r} is meant for {meant_for}, not {point.value}.")
         if point is EnforcementPoint.BEFORE_TOOL and spec.num_user_messages < 1:
             problems.append(f"Enricher {spec.name!r} at before_tool needs num_user_messages >= 1.")
+    if point is EnforcementPoint.AFTER_TOOL and not enf.guarded_tools:
+        problems.append("Enforcer at after_tool sets enrichers but no guarded_tools, so they never run.")
     return problems
 
 
@@ -159,10 +201,16 @@ class RetrievalConfig:
         attribute_map (dict[str, str] | None): PDP attribute name (e.g. ``"resource.dept"``) →
             vector-store metadata key. Names not listed fall back to stripping the ``doc.`` /
             ``resource.`` prefix.
+        mode (str | None): ``"shadow"`` computes and logs the filter but searches unfiltered;
+            None follows ``AuthZConfig.mode``.
     """
 
     action_name: str = "retrieval"
     attribute_map: dict[str, str] | None = None
+    mode: Literal["enforce", "shadow"] | None = None
+
+    def __post_init__(self) -> None:
+        _check_mode(self.mode, "RetrievalConfig.mode", optional=True)
 
 
 def standard_tool_enforcement(
@@ -213,7 +261,7 @@ def standard_tool_enforcement(
 
 
 @dataclass
-class PDPConnection:
+class PdpConnection:
     """How to reach the PDP and cache its decisions.
 
     Attributes:
@@ -235,8 +283,15 @@ class PDPConnection:
         cert (Any): A client certificate for mTLS: a path, or a ``(cert, key)`` tuple.
         http_client (httpx.Client | None): Your own client, instead of ``headers``, ``auth``,
             ``verify`` and ``cert``.
+        oauth (OAuthClientCredentials | None): Get a bearer token for the PDP with the OAuth
+            client credentials grant, cached and renewed (instead of ``auth``).
+        retries (int): How many times a decision request is sent again after a connection
+            error, a timeout, an HTTP 5xx or a 429 (evaluating changes nothing, so this is
+            safe); after the last, the PDP counts as unreachable and ``fail_open`` applies.
+        retry_backoff_seconds (float): The wait before the first retry, doubling each time.
 
-    Credentials (``headers``, ``auth``, ``cert``, ``http_client``) are left out of ``repr``.
+    Credentials (``headers``, ``auth``, ``cert``, ``http_client``, ``oauth``) are left out of
+    ``repr``.
     """
 
     base_url: str = "http://localhost:8080"
@@ -254,6 +309,14 @@ class PDPConnection:
     verify: Any = True
     cert: Any = field(default=None, repr=False)
     http_client: Any = field(default=None, repr=False)
+    oauth: Any = field(default=None, repr=False)
+    # Retries of a decision request after a transient failure (see the class docstring).
+    retries: int = 2
+    retry_backoff_seconds: float = 0.2
+
+    def __post_init__(self) -> None:
+        if self.oauth is not None and (self.auth is not None or self.http_client is not None):
+            raise ValueError("PdpConnection: pass oauth or auth/http_client, not both")
 
 
 @dataclass(frozen=True)
@@ -274,12 +337,24 @@ class AttributeNames:
             ``actor_id``). Sent where the agent has a name (ADK, OpenAI, Strands, a named
             LangChain agent, a deepagents sub-agent), and only with a caller identity; None
             leaves it out.
+        tool_definition_hash (str | None): Resource: the hash of the tool's definition (name,
+            description, input schema; see ``core.tool_definitions``) at tool visibility and
+            invocation, so a policy can deny a tool whose definition changed since it was
+            reviewed. None (default) leaves it out; ``"tool_definition_hash"`` turns it on.
+            Not on the Claude Agent SDK path, whose hooks never see a tool's definition.
+        skill (str): Resource: the deepagents skill a file tool call reads (or, for a
+            directory search, every skill it covers), and a pinned skill. Distinct from the A2A
+            ``skill`` of a remote agent.
+        model (str): Resource: the model a request asks for, on the gateway's LLM route.
     """
 
     tool: str = "tool_name"
     agent: str = "agent_name"
     mcp_server: str = "mcp_server"
     acting_agent: str | None = "agent_name"
+    tool_definition_hash: str | None = None
+    skill: str = "skill_name"
+    model: str = "model_name"
 
 
 class _ConfigState:
@@ -304,22 +379,26 @@ class AuthZConfig:
     that are always wrong are logged at construction (see ``validate``).
 
     Attributes:
-        connection (PDPConnection): How to reach the PDP and cache its decisions.
+        connection (PdpConnection): How to reach the PDP and cache its decisions.
         enforcement (dict[EnforcementPoint, Enforcer] | None): The decision-based enforcement
             points and their Enforcers.
         retrieval (RetrievalConfig | None): RAG retrieval filtering; None is off.
         context_provider (ContextProvider | None): Turns the caller's identity into PDP
             attributes; None uses the path's default (``DefaultClientContextProvider`` or
             ``DefaultServerContextProvider``).
-        hooks (list[AuthzHook]): Observe-only hooks (logging, metrics, audit).
+        hooks (list[AuthZHook]): Observe-only hooks (logging, metrics, audit).
         obligations_and_advice (ObligationsAndAdviceConfig | None): How obligations and advice
             are handled, including human approval; None is the default (unknown obligations
             deny).
         attribute_names (AttributeNames): The attributes a tool's, an agent's and an MCP
             server's names are sent as, and the acting agent's.
+        mode (str): ``"enforce"`` (default) or ``"shadow"``: a shadow point (also called a
+            dry-run or pass-through PEP) asks the PDP and emits every decision event, marked
+            ``shadow``, but lets everything through; obligations are logged and their handlers
+            not run. An Enforcer's (or ``RetrievalConfig``'s) own ``mode`` overrides it.
     """
 
-    connection: PDPConnection = field(default_factory=PDPConnection)
+    connection: PdpConnection = field(default_factory=PdpConnection)
 
     # Decision-based enforcement points → their Enforcer. Presence of a point = enforced
     # there; an absent point (or None) = not enforced.
@@ -333,7 +412,7 @@ class AuthZConfig:
     context_provider: ContextProvider | None = None
 
     # Observe-only hooks (see core.hooks, e.g. LoggingHook). Empty (default) => zero overhead.
-    hooks: list[AuthzHook] = field(default_factory=list)
+    hooks: list[AuthZHook] = field(default_factory=list)
 
     # What the PEP does with the obligations and advice the PDP returns, including human
     # approval of tool calls (see core.pdp.obligations). None → the default: unknown
@@ -343,10 +422,20 @@ class AuthZConfig:
     # The attributes a tool's, an agent's and an MCP server's names are sent as.
     attribute_names: AttributeNames = field(default_factory=AttributeNames)
 
+    # "shadow": ask the PDP and log every decision, enforce none (per point: Enforcer.mode).
+    mode: Literal["enforce", "shadow"] = "enforce"
+
     # Runtime state shared by everything built from this config (caches, approvals).
     _state: _ConfigState = field(default_factory=_ConfigState, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        _check_mode(self.mode, "AuthZConfig.mode")
+        shadowed = self.shadowed_points()
+        if shadowed:
+            logger.warning(
+                "AuthZConfig: shadow mode at %s: decisions are asked and logged, NOT enforced.",
+                ", ".join(shadowed),
+            )
         # Surface always-wrong misconfigurations early, at construction, instead of failing
         # deep in a middleware call at request time. These are logged (not raised) so a
         # partially-built config in a REPL/notebook still constructs.
@@ -373,12 +462,13 @@ class AuthZConfig:
         for point, enf in (self.enforcement or {}).items():
             after_tool_only = (
                 enf.strategy is not None or enf.action_overrides
-                or enf.on_unrecognized_output != "fail_open"
+                or enf.on_unrecognized_output != "fail_open" or enf.guarded_tools
             )
             if point is not EnforcementPoint.AFTER_TOOL and after_tool_only:
                 problems.append(
                     f"Enforcer at {point.value} sets strategy/action_overrides/"
-                    "on_unrecognized_output, which are AFTER_TOOL-only and will be ignored here."
+                    "on_unrecognized_output/guarded_tools, which are AFTER_TOOL-only and will be "
+                    "ignored here."
                 )
             problems.extend(_enricher_problems(point, enf))
         if self.enforces(EnforcementPoint.TOOL_VISIBILITY) and not self.enforces(EnforcementPoint.BEFORE_TOOL):
@@ -414,6 +504,9 @@ class AuthZConfig:
         if self.retrieval is not None:
             extras.append("retrieval:on")
         provider = type(self.context_provider).__name__ if self.context_provider else "default"
+        shadowed = self.shadowed_points()
+        if shadowed:
+            extras.append("shadow:" + "/".join(shadowed))
         extra = (", " + ", ".join(extras)) if extras else ""
         return (
             f"AuthZConfig(pdp={self.connection.base_url} [{self.connection.protocol}, "
@@ -429,6 +522,36 @@ class AuthZConfig:
             ``PdpClient.healthcheck``).
         """
         return self.build_pdp_client().healthcheck()
+
+    def shadows(self, point: EnforcementPoint | str) -> bool:
+        """Whether a point runs in shadow mode: decided and logged, not enforced.
+
+        Args:
+            point (EnforcementPoint | str): The point, or ``"retrieval"`` for RAG filtering.
+
+        Returns:
+            bool: True when the point's own ``mode``, or else ``AuthZConfig.mode``, is shadow.
+        """
+        if point == "retrieval":
+            own = self.retrieval.mode if self.retrieval is not None else None
+        else:
+            try:
+                enforcer = self.enforcer(EnforcementPoint(point))
+            except ValueError:
+                return False   # not an enforcement point (an Authorizer call): the app enforces
+            own = enforcer.mode if enforcer is not None else None
+        return (own or self.mode) == "shadow"
+
+    def shadowed_points(self) -> list[str]:
+        """The configured points that run in shadow mode.
+
+        Returns:
+            list[str]: Their names (``"retrieval"`` for RAG filtering).
+        """
+        points = [p.value for p in (self.enforcement or {}) if self.shadows(p)]
+        if self.retrieval is not None and self.shadows("retrieval"):
+            points.append("retrieval")
+        return points
 
     def enforcer(self, point: EnforcementPoint) -> Enforcer | None:
         """Get the Enforcer configured at a point.
@@ -468,10 +591,12 @@ class AuthZConfig:
             endpoints=self.connection.endpoints,
             obligations=self.obligations_and_advice,
             headers=self.connection.headers,
-            auth=self.connection.auth,
+            auth=self.connection.oauth if self.connection.oauth is not None else self.connection.auth,
             verify=self.connection.verify,
             cert=self.connection.cert,
             http_client=self.connection.http_client,
+            retries=self.connection.retries,
+            retry_backoff_seconds=self.connection.retry_backoff_seconds,
         )
 
     def build_hook_dispatcher(self) -> HookDispatcher:
@@ -480,18 +605,18 @@ class AuthZConfig:
         Returns:
             HookDispatcher: A new dispatcher.
         """
-        return HookDispatcher(self.hooks)
+        return HookDispatcher(self.hooks, acting_agent_attribute=self.attribute_names.acting_agent)
 
-    def build_cache(self) -> AuthzDecisionCacheWithTTL:
+    def build_cache(self) -> AuthZDecisionCache:
         """Build a decision cache from this config's connection settings.
 
         The cache is registered with the config, so ``invalidate_decisions()`` reaches it.
 
         Returns:
-            AuthzDecisionCacheWithTTL: A new cache.
+            AuthZDecisionCache: A new cache.
         """
-        from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
-        cache = AuthzDecisionCacheWithTTL(
+        from axiomatics_ai.core.cache import AuthZDecisionCache
+        cache = AuthZDecisionCache(
             ttl=self.connection.cache_ttl_seconds,
             maxsize=self.connection.cache_maxsize,
         )
@@ -521,6 +646,27 @@ class AuthZConfig:
             subject=dict(subject_attributes), removed=removed, reason=reason,
         )
         return removed
+
+
+def require_config(config: Any, caller: str) -> AuthZConfig:
+    """``config`` itself, or a ``TypeError`` naming ``caller`` when it is not an ``AuthZConfig``.
+
+    Every adapter takes the config as a required argument: a missing one fails here, at
+    construction, instead of enforcing nothing.
+
+    Args:
+        config (Any): What the caller was given.
+        caller (str): The adapter's name, for the error.
+
+    Returns:
+        AuthZConfig: ``config``.
+
+    Raises:
+        TypeError: ``config`` is not an ``AuthZConfig``.
+    """
+    if not isinstance(config, AuthZConfig):
+        raise TypeError(f"{caller}: config must be an AuthZConfig, not {type(config).__name__}")
+    return config
 
 
 @runtime_checkable
@@ -600,7 +746,7 @@ class ContextProvider(Protocol):
         ...
 
 
-def _default_resource(
+def default_resource(
     resource_name: str,
     args: dict[str, Any] | None,
     resource_name_attribute: str | None,
@@ -609,7 +755,17 @@ def _default_resource(
 
     The identifier always wins. Arguments come from the model, so an argument whose name
     matches ``resource_name_attribute`` would otherwise let the model decide which resource
-    the policy sees; it is dropped instead, with a warning.
+    the policy sees; it is dropped instead, with a warning. A custom ``ContextProvider`` can
+    start its ``get_resource`` from this and add its own attributes.
+
+    Args:
+        resource_name (str): The tool or agent name.
+        args (dict[str, Any] | None): The call's arguments.
+        resource_name_attribute (str | None): The attribute the name is sent as; None sends
+            the arguments alone.
+
+    Returns:
+        dict[str, Any]: The resource attributes.
     """
     resource: dict[str, Any] = {}
     if resource_name_attribute is not None:
@@ -695,7 +851,7 @@ class DefaultClientContextProvider:
         Returns:
             dict[str, Any]: The resource attributes.
         """
-        return _default_resource(resource_name, args, resource_name_attribute)
+        return default_resource(resource_name, args, resource_name_attribute)
 
     def get_environment(self, context: Any) -> dict[str, Any]:
         """Read ``session_id`` from the context.
@@ -791,4 +947,4 @@ class DefaultServerContextProvider:
         Returns:
             dict[str, Any]: The resource attributes.
         """
-        return _default_resource(resource_name, args, resource_name_attribute)
+        return default_resource(resource_name, args, resource_name_attribute)

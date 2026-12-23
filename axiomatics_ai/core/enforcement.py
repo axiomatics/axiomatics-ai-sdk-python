@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 import inspect
+import json
 import logging
 import time
 import uuid
@@ -37,6 +39,7 @@ from axiomatics_ai.core.authz_helpers import (
     resolve_authz_context,
 )
 from axiomatics_ai.core.config import EnforcementPoint, block_message_for
+from axiomatics_ai.core.hooks import shadow_scope
 from axiomatics_ai.core.pdp.client import _elapsed_ms
 from axiomatics_ai.core.pdp.decision import Decision, Obligation
 from axiomatics_ai.core.pdp.obligations import (
@@ -141,7 +144,8 @@ def authorized_tools(
     action: dict,
     tool_names: list[str],
     environment: dict,
-    enforcement_point: str = "tool_visibility",
+    enforcement_point: str = EnforcementPoint.TOOL_VISIBILITY.value,
+    definition_hashes: dict[str, str | None] | None = None,
 ) -> set[str]:
     """Ask which tools the subject may see, in one batched request, and emit the decision.
 
@@ -151,47 +155,73 @@ def authorized_tools(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None for no caching.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
         config (AuthZConfig): The config (fail_open, hooks, attribute names).
         surface (str): The adapter's label for decision events, e.g. ``"langchain_agents"``.
         subject (dict): Subject attributes.
         action (dict): Action attributes, e.g. ``{"name": "tool_visibility"}``.
         tool_names (list[str]): The tools to decide.
         environment (dict): Environment attributes.
-        enforcement_point (str): The point the decision event names; ``"tool_invocation"``
+        enforcement_point (str): The point the decision event names; ``"before_tool"``
             when tools that can't be checked call by call are decided by name.
+        definition_hashes (dict[str, str | None] | None): Each tool's definition hash
+            (``core.tool_definitions.definition_hashes``), sent as
+            ``config.attribute_names.tool_definition_hash`` when that is set. A name mapped to
+            None (two different definitions) is denied.
 
     Returns:
         set[str]: The permitted tool names.
     """
     dispatcher = config.build_hook_dispatcher()
-    resource = {"tool_names": sorted(tool_names)}
-    with dispatcher.correlation():
-        cached = cache.get(subject, action, resource, environment) if cache is not None else None
-        if cached is not None:
-            _emit_visibility(
-                dispatcher, surface, subject, action, resource, cached, tool_names,
-                cached=True, environment=environment, enforcement_point=enforcement_point,
-            )
-            return cached
-        permitted = get_permitted_tools(
-            pdp,
-            subject=subject,
-            action=action,
-            tool_names=tool_names,
-            environment=environment,
-            tool_name_attribute=config.attribute_names.tool,
-            fail_open=config.connection.fail_open,
+    resource: dict[str, Any] = {"tool_names": sorted(tool_names)}
+    hash_attribute = config.attribute_names.tool_definition_hash
+    extras = None
+    if hash_attribute and definition_hashes is not None:
+        hashes = [definition_hashes.get(name) for name in tool_names]
+        resource["tool_definition_hashes"] = dict(zip(tool_names, hashes, strict=True))  # in the cache key
+        extras = [{hash_attribute: h} if h else {} for h in hashes]
+    shadow = config.shadows(enforcement_point)
+    with dispatcher.correlation(), shadow_scope(shadow):
+        permitted = _permitted_tools(
+            pdp, cache, config, surface, dispatcher, subject, action, resource, tool_names,
+            environment, enforcement_point, extras,
         )
-        # A result resolved by fail_open (PDP unreachable) is not cached: it would outlive the
-        # outage by the cache TTL — every tool shown, or none, after the PDP is back.
-        if cache is not None and getattr(permitted, "answered", True):
-            cache.set(subject, action, resource, environment, permitted)
+    if extras is not None:
+        permitted = {name for name in permitted if resource["tool_definition_hashes"].get(name)}
+    return set(tool_names) if shadow else permitted
+
+
+def _permitted_tools(
+    pdp, cache, config, surface, dispatcher, subject, action, resource, tool_names, environment, enforcement_point,
+    extras=None,
+) -> set[str]:
+    """The cache, else the PDP, for ``authorized_tools``; emits the decision event."""
+    cached = cache.get(subject, action, resource, environment) if cache is not None else None
+    if cached is not None:
         _emit_visibility(
-            dispatcher, surface, subject, action, resource, permitted, tool_names,
-            cached=False, environment=environment, enforcement_point=enforcement_point,
+            dispatcher, surface, subject, action, resource, cached, tool_names,
+            cached=True, environment=environment, enforcement_point=enforcement_point,
         )
-        return permitted
+        return cached
+    permitted = get_permitted_tools(
+        pdp,
+        subject=subject,
+        action=action,
+        tool_names=tool_names,
+        environment=environment,
+        tool_name_attribute=config.attribute_names.tool,
+        fail_open=config.connection.fail_open,
+        **({"resource_extra_attrs": extras} if extras is not None else {}),
+    )
+    # A result resolved by fail_open (PDP unreachable) is not cached: it would outlive the
+    # outage by the cache TTL — every tool shown, or none, after the PDP is back.
+    if cache is not None and getattr(permitted, "answered", True):
+        cache.set(subject, action, resource, environment, permitted)
+    _emit_visibility(
+        dispatcher, surface, subject, action, resource, permitted, tool_names,
+        cached=False, environment=environment, enforcement_point=enforcement_point,
+    )
+    return permitted
 
 
 def authorized_call(
@@ -200,7 +230,7 @@ def authorized_call(
     cache: Any | None,
     config: Any,
     surface: str,
-    enforcement_point: str = "tool_invocation",
+    enforcement_point: str = EnforcementPoint.BEFORE_TOOL.value,
     subject: dict,
     action: dict,
     resource: dict,
@@ -213,7 +243,7 @@ def authorized_call(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None for no caching.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
         config (AuthZConfig): The config (fail_open, hooks, attribute names).
         surface (str): The adapter's label for decision events, e.g. ``"langchain_agents"``.
         enforcement_point (str): The point label for the decision event.
@@ -225,19 +255,57 @@ def authorized_call(
     Returns:
         bool: Whether the call is permitted.
     """
+    return authorized_decision(
+        pdp=pdp, cache=cache, config=config, surface=surface,
+        enforcement_point=enforcement_point, subject=subject, action=action,
+        resource=resource, environment=environment,
+    ).permitted
+
+
+def authorized_decision(
+    *,
+    pdp: Any,
+    cache: Any | None,
+    config: Any,
+    surface: str,
+    enforcement_point: str,
+    subject: dict,
+    action: dict,
+    resource: dict,
+    environment: dict,
+) -> Resolution:
+    """Like ``authorized_call``, but return the whole resolution: the outcome and the decision.
+
+    Args:
+        pdp (PdpClient): The PDP client.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
+        config (AuthZConfig): The config (fail_open, hooks, attribute names).
+        surface (str): The adapter's label for decision events.
+        enforcement_point (str): The point label for the decision event.
+        subject (dict): Subject attributes.
+        action (dict): Action attributes.
+        resource (dict): Resource attributes.
+        environment (dict): Environment attributes.
+
+    Returns:
+        Resolution: The outcome, with the PDP decision (obligations and advice) it came from.
+    """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation():
-        return _decide_call(
+    shadow = config.shadows(enforcement_point)
+    with dispatcher.correlation(), shadow_scope(shadow):
+        resolution = _decide_call(
             pdp=pdp, cache=cache, config=config, surface=surface,
             enforcement_point=enforcement_point, subject=subject, action=action,
-            resource=resource, environment=environment,
-        ).permitted
+            resource=resource, environment=environment, run_handlers=not shadow,
+        )
+    return dataclasses.replace(resolution, outcome=Outcome.PERMIT) if shadow else resolution
 
 
+# Many keyword-only parameters, one per request part: a parameter object would only move them.
 def _decide_call(
-    *, pdp, cache, config, surface, enforcement_point,
+    *, pdp, cache, config, surface, enforcement_point,  # NOSONAR
     subject, action, resource, environment, approval_possible=False, event_detail=None,
-    log_approval_required=True, approval_detail=None,
+    log_approval_required=True, approval_detail=None, run_handlers=True,
 ) -> Resolution:
     """Run cache → PDP → resolve → decision event for one single request.
 
@@ -245,7 +313,8 @@ def _decide_call(
     call; a decision the PDP never gave (unreachable) is not cached. ``log_approval_required``
     False skips the event for an "approval required" outcome that was already logged (the
     engine is calling back with the human's answer); ``approval_detail`` is added to that event
-    only. Assumes an active correlation scope (its caller opens one): the correlation id is a
+    only. ``run_handlers`` False (shadow mode) resolves the obligations without running their
+    handlers. Assumes an active correlation scope (its caller opens one): the correlation id is a
     context variable, so the event joins it from this function's own dispatcher.
     """
     dispatcher = config.build_hook_dispatcher()
@@ -260,6 +329,7 @@ def _decide_call(
     resolution = pdp.resolve(
         decision, subject=subject, action=action, resource=resource, environment=environment,
         fail_open=config.connection.fail_open, approval_possible=approval_possible,
+        **({} if run_handlers else {"run_handlers": False}),
     )
     approval_required = resolution.outcome is Outcome.APPROVAL_REQUIRED
     if log_approval_required or not approval_required:
@@ -312,7 +382,7 @@ def authorized_tool_invocation(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None for no caching.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
         config (AuthZConfig): The config (fail_open, hooks, attribute names).
         surface (str): The adapter's label for decision events, e.g. ``"langchain_agents"``.
         subject (dict): Subject attributes.
@@ -331,18 +401,23 @@ def authorized_tool_invocation(
         ToolCallDecision: Whether the call may run, or the pending approval request.
     """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation(_call_correlation_id(surface, call_id)):
+    if config.shadows(EnforcementPoint.BEFORE_TOOL):
+        with dispatcher.correlation(_call_correlation_id(surface, call_id, subject)), shadow_scope():
+            _shadow_tool_call(pdp, cache, config, surface, dispatcher, subject, action, resource,
+                              environment, user_messages)
+        return ToolCallDecision(permitted=True)
+    with dispatcher.correlation(_call_correlation_id(surface, call_id, subject)):
         environment = _without_approval_attribute(environment, pdp)
         environment, unavailable = _with_intent(config, environment, user_messages, dispatcher)
         if unavailable:
             _emit_invocation(
-                dispatcher, surface, "tool_invocation", subject, action, resource, "deny",
+                dispatcher, surface, EnforcementPoint.BEFORE_TOOL.value, subject, action, resource, "deny",
                 cached=False, environment=environment,
             )
             return ToolCallDecision(permitted=False)
         call = {
             "pdp": pdp, "cache": cache, "config": config, "surface": surface,
-            "enforcement_point": "tool_invocation", "subject": subject, "action": action,
+            "enforcement_point": EnforcementPoint.BEFORE_TOOL.value, "subject": subject, "action": action,
             "resource": resource,
         }
         binding = _approval_binding(resource, args)
@@ -355,7 +430,7 @@ def authorized_tool_invocation(
             # since (an edited checkpoint or RunState).
             config._state.paused.pop(paused_key)
             _emit_invocation(
-                dispatcher, surface, "tool_invocation", subject, action, resource, "deny",
+                dispatcher, surface, EnforcementPoint.BEFORE_TOOL.value, subject, action, resource, "deny",
                 cached=False, environment=environment,
                 detail={"not_approved": True, "reason": "the answer was for the call as it was paused"},
             )
@@ -380,6 +455,29 @@ def authorized_tool_invocation(
         if paused_key:
             config._state.paused.pop(paused_key)
         return _decide_after_answer(dispatcher, call, request, pdp_decision, answer, environment)
+
+
+def _shadow_tool_call(
+    pdp, cache, config, surface, dispatcher, subject, action, resource, environment, user_messages,
+) -> None:
+    """Decide a tool call in shadow mode: ask, log what would happen, enforce nothing.
+
+    Intent is classified as usual; a decision that asks for approval is logged as
+    ``approval_required`` but nobody is asked, and obligation handlers don't run.
+    """
+    environment = _without_approval_attribute(environment, pdp)
+    environment, unavailable = _with_intent(config, environment, user_messages, dispatcher)
+    if unavailable:
+        _emit_invocation(
+            dispatcher, surface, EnforcementPoint.BEFORE_TOOL.value, subject, action, resource, "deny",
+            cached=False, environment=environment,
+        )
+        return
+    _decide_call(
+        pdp=pdp, cache=cache, config=config, surface=surface,
+        enforcement_point=EnforcementPoint.BEFORE_TOOL.value, subject=subject, action=action,
+        resource=resource, environment=environment, approval_possible=True, run_handlers=False,
+    )
 
 
 def _first_decision(
@@ -416,7 +514,7 @@ def _decide_after_answer(
     if not answer.approved:
         # The call's final decision: without it an audit trail ends at "rejected".
         _emit_invocation(
-            dispatcher, call["surface"], "tool_invocation", call["subject"], call["action"],
+            dispatcher, call["surface"], EnforcementPoint.BEFORE_TOOL.value, call["subject"], call["action"],
             call["resource"], "deny", cached=False, environment=environment,
             detail={"not_approved": True, "request_id": request.request_id},
         )
@@ -470,7 +568,7 @@ def needs_human_approval(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None for no caching.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
         config (AuthZConfig): The config (fail_open, hooks, attribute names).
         surface (str): The adapter's label for decision events, e.g. ``"langchain_agents"``.
         subject (dict): Subject attributes.
@@ -485,10 +583,10 @@ def needs_human_approval(
         ApprovalRequest | None: The request when the policy asks for approval and only a human
         can answer (no approver configured, no remembered approval), else None.
     """
-    if pdp.obligations.approval.approver is not None:
-        return None   # the approver answers inside the call's own check
+    if pdp.obligations.approval.approver is not None or config.shadows(EnforcementPoint.BEFORE_TOOL):
+        return None   # the approver answers inside the call's own check; shadow never pauses
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation(_call_correlation_id(surface, call_id)):
+    with dispatcher.correlation(_call_correlation_id(surface, call_id, subject)):
         environment = _without_approval_attribute(environment, pdp)
         environment, unavailable = _with_intent(config, environment, user_messages, dispatcher)
         if unavailable:
@@ -517,7 +615,7 @@ def needs_human_approval(
             # The call's own check, after the answer, applies it to this decision.
             config._state.paused.put(paused_key, request, resolution.decision)
         _emit_invocation(
-            dispatcher, surface, "tool_invocation", subject, action, resource,
+            dispatcher, surface, EnforcementPoint.BEFORE_TOOL.value, subject, action, resource,
             resolution.outcome.value, cached=cached, environment=environment,
             detail={**resolution.detail, "request_id": request.request_id},
         )
@@ -620,13 +718,17 @@ def _without_approval_attribute(environment: dict, pdp: Any) -> dict:
     return {k: v for k, v in environment.items() if k != attribute}
 
 
-def _call_correlation_id(surface: str, call_id: str | None) -> str | None:
-    """Derive a correlation id from the framework's tool-call id.
+def _call_correlation_id(surface: str, call_id: str | None, subject: dict) -> str | None:
+    """Derive a correlation id from the framework's tool-call id and the caller.
 
     The events logged when an interrupted call is resumed then join those logged before it
-    paused. None (a fresh id per scope) without a call id.
+    paused. The caller is part of it: call ids repeat across callers (per-turn numbered ids),
+    and two callers' calls must not share an audit trail. None (a fresh id per scope) without
+    a call id.
     """
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"axiomatics:{surface}:{call_id}").hex if call_id else None
+    if not call_id:
+        return None
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"axiomatics:{surface}:{call_id}:{args_hash(subject)}").hex
 
 
 def _approval_binding(resource: dict, args: dict | None) -> str:
@@ -698,7 +800,7 @@ def _get_approval(
         source = "none"
     dispatcher.decision(
         surface=call["surface"],
-        enforcement_point="tool_invocation",
+        enforcement_point=EnforcementPoint.BEFORE_TOOL.value,
         subject=call["subject"],
         action=call["action"],
         resource=call["resource"],
@@ -851,8 +953,24 @@ def run_enrichers(*, enrichers: list, content: str, dispatcher, point: str) -> t
     return merged, available
 
 
+def _too_long_to_classify(enrichers: list, content: str, max_chars: int, dispatcher, point: str) -> tuple[dict, bool]:
+    """``run_enrichers``' answer for content over ``max_chars``: nothing classified."""
+    error = f"{len(content)} chars, over the {max_chars} that are classified"
+    logger.warning("Content at %s not classified: %s.", point, error)
+    attributes: dict[str, Any] = {}
+    for enricher in enrichers:
+        unavailable = {f"{enricher.spec.name}_available": False}
+        attributes.update(unavailable)
+        dispatcher.enrichment(
+            point=point, enricher=enricher.spec.name, content=content, attributes=unavailable,
+            available=False, latency_ms=0.0, error=error,
+        )
+    return attributes, not enrichers
+
+
+# Many keyword-only parameters, one per request part: a parameter object would only move them.
 def enrich_and_authorize(
-    *,
+    *,  # NOSONAR
     pdp: Any,
     cache: Any | None,
     config: Any,
@@ -866,6 +984,7 @@ def enrich_and_authorize(
     content: str,
     on_unavailable: str = "fail_closed",
     block_reason: str,
+    max_chars: int | None = None,
 ) -> EnforcementResult:
     """Decide a content guard: classify ``content``, then let the PDP decide on the attributes.
 
@@ -875,7 +994,7 @@ def enrich_and_authorize(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None for no caching.
+        cache (AuthZDecisionCache | None): The decision cache, or None for no caching.
         config (AuthZConfig): The config (fail_open, hooks, attribute names).
         surface (str): The adapter's label for decision events, e.g. ``"langchain_agents"``.
         enforcement_point (str): The point label for the decision event.
@@ -889,28 +1008,36 @@ def enrich_and_authorize(
             could not classify; ``"fail_open"`` asks the PDP with the sentinel, so the policy
             decides.
         block_reason (str): The refusal text for a block.
+        max_chars (int | None): Longer content is not classified (a classifier reading only
+            the start would miss what follows the padding): every enricher counts as unable to
+            classify it.
 
     Returns:
         EnforcementResult: ``ALLOW``, or ``BLOCK`` with ``block_reason``.
     """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation():
-        attributes, available = run_enrichers(
-            enrichers=enrichers, content=content, dispatcher=dispatcher, point=enforcement_point,
-        )
+    shadow = config.shadows(enforcement_point)
+    with dispatcher.correlation(), shadow_scope(shadow):
+        if max_chars is not None and len(content) > max_chars:
+            attributes, available = _too_long_to_classify(enrichers, content, max_chars, dispatcher, enforcement_point)
+        else:
+            attributes, available = run_enrichers(
+                enrichers=enrichers, content=content, dispatcher=dispatcher, point=enforcement_point,
+            )
         resource = {**resource, **attributes}
         if not available and on_unavailable == "fail_closed":
             _emit_invocation(
                 dispatcher, surface, enforcement_point, subject, action, resource, "deny",
                 cached=False, environment=environment,
             )
-            return EnforcementResult.block(block_reason)
-        permitted = _decide_call(
-            pdp=pdp, cache=cache, config=config, surface=surface,
-            enforcement_point=enforcement_point, subject=subject, action=action,
-            resource=resource, environment=environment,
-        ).permitted
-        return EnforcementResult.allow() if permitted else EnforcementResult.block(block_reason)
+            permitted = False
+        else:
+            permitted = _decide_call(
+                pdp=pdp, cache=cache, config=config, surface=surface,
+                enforcement_point=enforcement_point, subject=subject, action=action,
+                resource=resource, environment=environment, run_handlers=not shadow,
+            ).permitted
+    return EnforcementResult.allow() if permitted or shadow else EnforcementResult.block(block_reason)
 
 
 def guard_content(
@@ -923,7 +1050,7 @@ def guard_content(
     point: EnforcementPoint,
     content: str,
     run_context: Any,
-    agent_name: str | None = None,
+    acting_agent: str | None = None,
 ) -> EnforcementResult:
     """Content-guard one model-I/O text at ``point`` (BEFORE_MODEL or AFTER_MODEL).
 
@@ -935,20 +1062,20 @@ def guard_content(
     Args:
         config (AuthZConfig): The config holding the point's Enforcer.
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL | None): The decision cache, or None.
+        cache (AuthZDecisionCache | None): The decision cache, or None.
         provider (ContextProvider): Turns ``run_context`` into attributes.
         surface (str): The adapter's label for decision events.
         point (EnforcementPoint): ``BEFORE_MODEL`` or ``AFTER_MODEL``.
         content (str): The prompt or answer text.
         run_context (Any): The framework's runtime context (the caller's identity).
-        agent_name (str, optional): The agent whose model this is, sent as
+        acting_agent (str, optional): The agent whose model this is, sent as
             ``config.attribute_names.acting_agent``.
 
     Returns:
         EnforcementResult: ``ALLOW``, or ``BLOCK`` with the refusal text.
     """
     resolved = resolve_authz_context(
-        provider, run_context, agent_name=agent_name, agent_attribute=config.attribute_names.acting_agent,
+        provider, run_context, acting_agent=acting_agent, agent_attribute=config.attribute_names.acting_agent,
     )
     enforcer = config.enforcer(point)
     action = provider.get_action(enforcer.action_name, run_context)
@@ -994,10 +1121,10 @@ def emit_post_invocation_skip(
             (``on_unrecognized_output="fail_closed"``); the decision is then ``"deny"``.
     """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation():
+    with dispatcher.correlation(), shadow_scope(config.shadows(EnforcementPoint.AFTER_TOOL)):
         dispatcher.decision(
             surface=surface,
-            enforcement_point="post_invocation",
+            enforcement_point=EnforcementPoint.AFTER_TOOL.value,
             subject=post_ctx.subject,
             action=post_ctx.action,
             resource=post_ctx.resource,
@@ -1026,17 +1153,23 @@ def apply_post_invocation(
 
     Returns:
         Any: What the strategy returned. The event says ``"passthrough"`` when it returned the
-        input object itself, ``"filtered"`` otherwise.
+        input object itself, ``"filtered"`` otherwise. Pydantic models and dataclasses in the
+        data reach the strategy as dicts; a filtered result keeps them as dicts. In shadow mode
+        the event says what the strategy did, and ``records`` comes back unchanged.
     """
     dispatcher = config.build_hook_dispatcher()
-    with dispatcher.correlation():
-        processed = strategy.apply(records, post_ctx)
+    shadow = config.shadows(EnforcementPoint.AFTER_TOOL)
+    with dispatcher.correlation(), shadow_scope(shadow):
+        plain = _plain_data(records)
+        processed = strategy.apply(plain, post_ctx)
+        if processed is plain:
+            processed = records    # nothing filtered: the tool's own objects go back
         detail = {}
         if isinstance(records, list) and isinstance(processed, list):
             detail = {"before": len(records), "after": len(processed)}
         dispatcher.decision(
             surface=surface,
-            enforcement_point="post_invocation",
+            enforcement_point=EnforcementPoint.AFTER_TOOL.value,
             subject=post_ctx.subject,
             action=post_ctx.action,
             resource=post_ctx.resource,
@@ -1044,7 +1177,37 @@ def apply_post_invocation(
             detail=detail,
             environment=post_ctx.environment,
         )
-        return processed
+    return records if shadow else processed
+
+
+def _plain_data(value: Any) -> Any:
+    """``value`` with pydantic models and dataclass instances turned into dicts, at any depth.
+
+    Strategies read dicts and lists; a tool returning models would otherwise pass unfiltered.
+    The same object comes back when there is nothing to convert.
+    """
+    as_dict = _model_fields(value)
+    if as_dict is not None:
+        return _plain_data(as_dict)
+    if isinstance(value, (list, tuple)):
+        items = [_plain_data(v) for v in value]
+        unchanged = isinstance(value, list) and all(a is b for a, b in zip(items, value, strict=True))
+        return value if unchanged else items
+    if isinstance(value, dict):
+        converted = {k: _plain_data(v) for k, v in value.items()}
+        return value if all(converted[k] is v for k, v in value.items()) else converted
+    return value
+
+
+def _model_fields(value: Any) -> dict | None:
+    """The fields of a pydantic model or dataclass instance as a dict; None for anything else."""
+    if isinstance(value, type):
+        return None
+    if callable(getattr(value, "model_dump", None)):
+        return value.model_dump(mode="json")
+    if dataclasses.is_dataclass(value):
+        return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+    return None
 
 
 # What replaces a content block the strategy can't inspect, next to data it did, under fail_closed.
@@ -1060,7 +1223,7 @@ def post_process_tool_output(
     surface: str,
     render_text_block: Any = mcp_text_block,
 ) -> EnforcementResult:
-    """Run the ``AFTER_TOOL`` Enforcer's strategy on a framework's tool result.
+    """Run the ``AFTER_TOOL`` Enforcer on a framework's tool result: its strategy, then its guard.
 
     The data is unwrapped from the framework's result shape (``transform_tool_output``),
     handed to the strategy, and the result is rebuilt around what the strategy returns. Every
@@ -1069,10 +1232,14 @@ def post_process_tool_output(
     restate that data. Under ``"fail_closed"`` such a block is replaced by a "withheld" text
     block; the whole result is blocked.
 
+    For a tool in ``guarded_tools``, the enrichers then classify what the model would see
+    (e.g. for an indirect prompt injection), and the PDP decides on their attributes; a deny
+    withholds the whole output.
+
     Args:
         payload (Any): The framework's tool result.
-        enforcer (Enforcer): The AFTER_TOOL Enforcer (its strategy and
-            ``on_unrecognized_output``).
+        enforcer (Enforcer): The AFTER_TOOL Enforcer (its strategy,
+            ``on_unrecognized_output``, enrichers and ``guarded_tools``).
         post_ctx (PostInvocationContext): The call's context.
         config (AuthZConfig): The config (its hooks receive the events).
         surface (str): The adapter's label for the events.
@@ -1081,10 +1248,50 @@ def post_process_tool_output(
 
     Returns:
         EnforcementResult: ``ALLOW`` when the result is unchanged, ``TRANSFORM`` with the
-        rebuilt result, or ``BLOCK`` with a message to return in place of output the strategy
-        cannot inspect, when ``on_unrecognized_output`` is ``"fail_closed"``.
+        rebuilt result, or ``BLOCK`` with a message to return in place of the output: output
+        the strategy cannot inspect under ``"fail_closed"``, or a guarded output the PDP denies.
     """
-    withheld = enforcer.on_unrecognized_output == "fail_closed"
+    outcome = EnforcementResult.allow()
+    if enforcer.strategy is not None:
+        outcome = _apply_strategy_to_output(
+            payload, enforcer=enforcer, post_ctx=post_ctx, config=config, surface=surface,
+            render_text_block=render_text_block,
+        )
+    if outcome.is_block or not enforcer.guards(post_ctx.tool_name):
+        return outcome
+    seen = payload if outcome.content is None else outcome.content
+    guarded = _guard_tool_output(seen, enforcer=enforcer, post_ctx=post_ctx, config=config, surface=surface)
+    return outcome if not guarded.is_block else guarded
+
+
+def _guard_tool_output(
+    output: Any, *, enforcer: Any, post_ctx: PostInvocationContext, config: Any, surface: str,
+) -> EnforcementResult:
+    """Classify a guarded tool's output with the enrichers and let the PDP decide on it."""
+    text = output if isinstance(output, str) else json.dumps(_plain_data(output), default=str)
+    return enrich_and_authorize(
+        pdp=post_ctx.pdp_client, cache=None, config=config, surface=surface,
+        enforcement_point=EnforcementPoint.AFTER_TOOL.value, subject=post_ctx.subject,
+        action=post_ctx.action, resource=post_ctx.resource, environment=post_ctx.environment,
+        enrichers=enforcer.enrichers, content=text, on_unavailable=enforcer.on_unavailable,
+        block_reason=block_message_for(enforcer, EnforcementPoint.AFTER_TOOL),
+        max_chars=enforcer.guard_max_chars,
+    )
+
+
+def _apply_strategy_to_output(
+    payload: Any,
+    *,
+    enforcer: Any,
+    post_ctx: PostInvocationContext,
+    config: Any,
+    surface: str,
+    render_text_block: Any,
+) -> EnforcementResult:
+    """``post_process_tool_output``'s strategy step."""
+    # In shadow mode the events still say what would be withheld; nothing is.
+    would_withhold = enforcer.on_unrecognized_output == "fail_closed"
+    withheld = would_withhold and not config.shadows(EnforcementPoint.AFTER_TOOL)
     unread_blocks: list[Any] = []
 
     def on_unread_block(block: Any) -> Any:
@@ -1108,7 +1315,7 @@ def post_process_tool_output(
             "withholding them" if withheld else "returning them unfiltered",
         )
         emit_post_invocation_skip(
-            post_ctx=post_ctx, config=config, surface=surface, reason=reason, withheld=withheld,
+            post_ctx=post_ctx, config=config, surface=surface, reason=reason, withheld=would_withhold,
         )
     if found:
         if new_payload is payload:
@@ -1122,7 +1329,7 @@ def post_process_tool_output(
         "withholding it" if withheld else "returning it unfiltered",
     )
     emit_post_invocation_skip(
-        post_ctx=post_ctx, config=config, surface=surface, reason=reason, withheld=withheld,
+        post_ctx=post_ctx, config=config, surface=surface, reason=reason, withheld=would_withhold,
     )
     if withheld:
         return EnforcementResult.block(
@@ -1134,7 +1341,7 @@ def post_process_tool_output(
 
 def _emit_visibility(
     dispatcher, surface, subject, action, resource, permitted, tool_names, *,
-    cached, environment, enforcement_point="tool_visibility",
+    cached, environment, enforcement_point=EnforcementPoint.TOOL_VISIBILITY.value,
 ):
     dispatcher.decision(
         surface=surface,
@@ -1144,9 +1351,32 @@ def _emit_visibility(
         resource=resource,
         decision="partial",
         cached=cached,
-        detail={"permitted": len(permitted), "total": len(tool_names)},
+        detail=batch_detail(permitted, tool_names),
         environment=environment,
     )
+
+
+def batch_detail(permitted: Any, names: list[str]) -> dict:
+    """The detail of a batch decision event: the counts, and each name's own result.
+
+    ``answered`` is False when the PDP gave no decision for some name (unreachable, or a gap in
+    its response), so ``fail_open`` decided those.
+
+    Args:
+        permitted (set[str]): The permitted names (a ``PermittedNames``, or a plain set).
+        names (list[str]): Every name decided.
+
+    Returns:
+        dict: ``{"permitted": n, "total": m, "results": {name: "permit" | "deny"}, ...}``.
+    """
+    detail: dict = {
+        "permitted": len(permitted),
+        "total": len(names),
+        "results": {name: "permit" if name in permitted else "deny" for name in names},
+    }
+    if not getattr(permitted, "answered", True):
+        detail["answered"] = False
+    return detail
 
 
 def _emit_invocation(

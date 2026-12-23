@@ -56,12 +56,14 @@ sequenceDiagram
     S-->>C: filtered result
 ```
 
-## Gateway: reverse proxy in front of MCP and A2A backends
+## Gateway: reverse proxy in front of MCP, A2A and model backends
 
 The out-of-process shape. Clients point only at the gateway; it authorizes every request on the
 caller's JWT and forwards permitted traffic to backends that carry no authorization of their
 own. For an A2A route it also rewrites the agent card's URL to itself so replies keep routing
-through it.
+through it. An LLM route (OpenAI-compatible or Anthropic) holds the model provider's key: it
+filters the request's tools, decides the model and the prompt, and can hold the answer back for
+an output guard; see [LLM routes](integrations/gateway.md#llm-routes).
 
 ```mermaid
 sequenceDiagram
@@ -101,6 +103,6 @@ partial evaluation; see [PDP compatibility](configuration.md#pdp-compatibility) 
 |---|---|
 | `axiomatics_ai.core` | `AuthZConfig`, `PdpClient`, `Authorizer`, context providers, enforcement helpers, cache, hooks, enrichers, post-invocation strategies. Depends only on httpx, pydantic, cachetools. |
 | `axiomatics_ai.<path>` | one adapter per framework, each a thin mapping from that framework's hooks onto the core helpers |
-| `axiomatics_ai.gateway` | the reverse proxy: Starlette app composing the `fastmcp` and `a2a` adapters |
+| `axiomatics_ai.gateway` | the reverse proxy: Starlette app composing the `fastmcp` and `a2a` adapters, plus its own LLM routes |
 
 [Docs index](README.md)

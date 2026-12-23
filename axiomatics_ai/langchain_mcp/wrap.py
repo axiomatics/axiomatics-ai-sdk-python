@@ -17,17 +17,17 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from axiomatics_ai.core.config import AuthZConfig
+from axiomatics_ai.core.config import AuthZConfig, require_config
 
 logger = logging.getLogger(__name__)
 
 
-def authorized_mcp_tools(tools: list, config: AuthZConfig | None = None, *, context: Any) -> list:
+def authorized_mcp_tools(tools: list, config: AuthZConfig, *, context: Any) -> list:
     """Filter loaded MCP tools to those the caller may see (one batched PDP request).
 
     Args:
         tools (list): The tools, as the LangChain MCP adapters loaded them.
-        config (AuthZConfig, optional): Must enforce ``TOOL_VISIBILITY``; without it the list is
+        config (AuthZConfig): Must enforce ``TOOL_VISIBILITY``; without it the list is
             returned unchanged.
         context (Any): The caller's identity, handed to the config's context provider
             (``DefaultClientContextProvider`` by default).
@@ -39,8 +39,10 @@ def authorized_mcp_tools(tools: list, config: AuthZConfig | None = None, *, cont
     from axiomatics_ai.core.pdp import strip_none
     from axiomatics_ai.core.config import DefaultClientContextProvider, EnforcementPoint
     from axiomatics_ai.core.enforcement import authorized_tools
+    from axiomatics_ai.core.tool_definitions import definition_hashes
+    from axiomatics_ai.langchain_agents.middleware import _tool_definition
 
-    config = config or AuthZConfig()
+    config = require_config(config, "authorized_mcp_tools")
     enforcer = config.enforcer(EnforcementPoint.TOOL_VISIBILITY)
     if not tools or enforcer is None:
         return tools
@@ -62,5 +64,9 @@ def authorized_mcp_tools(tools: list, config: AuthZConfig | None = None, *, cont
         action=provider.get_action(enforcer.action_name, context),
         tool_names=[t.name for t in tools],
         environment=strip_none(provider.get_environment(context)),
+        definition_hashes=(
+            definition_hashes(_tool_definition(t) for t in tools)
+            if config.attribute_names.tool_definition_hash else None
+        ),
     )
     return [t for t in tools if t.name in permitted]

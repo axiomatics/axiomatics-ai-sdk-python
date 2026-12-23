@@ -31,7 +31,7 @@ from axiomatics_ai import AuthZConfig
 from axiomatics_ai.gateway import GatewayConfig, Route, build_gateway
 
 from .conftest import message_send
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 ADS_URL = "http://localhost:8080"
 A2A_CANARY = "gateway-reached-echo"
@@ -97,7 +97,7 @@ class TestGatewayA2ACrossProcess:
     def test_forwards_permitted_blocks_denied(self, ads_server):
         target_port, gw_port = _free_port(), _free_port()
         target = _start_a2a_echo_target(target_port)
-        cfg = GatewayConfig(authz=AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), allow_unverified_tokens=True, routes=[
+        cfg = GatewayConfig(authz=AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), allow_unverified_tokens=True, routes=[
             Route("/billing", f"http://127.0.0.1:{target_port}", protocol="a2a", agent_name="billing-agent"),
         ])
         gateway = _serve(build_gateway(cfg), gw_port, "/billing/.well-known/agent-card.json")
@@ -133,7 +133,7 @@ class TestGatewayMcpVisibility:
                 return "ok"
 
         gw_port = _free_port()
-        cfg = GatewayConfig(authz=AuthZConfig(connection=PDPConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), allow_unverified_tokens=True, routes=[
+        cfg = GatewayConfig(authz=AuthZConfig(connection=PdpConnection(base_url=ADS_URL), enforcement=standard_tool_enforcement()), allow_unverified_tokens=True, routes=[
             Route("/tools", backend, protocol="mcp"),  # in-memory backend (create_proxy accepts it)
         ])
         gateway = _serve(build_gateway(cfg), gw_port, "/tools/")

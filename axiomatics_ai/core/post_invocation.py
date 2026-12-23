@@ -10,7 +10,7 @@ This module holds the strategy **protocol** (``PostInvocationStrategy``) and the
 fields) — live in ``core.presets`` (re-exported from the top-level ``axiomatics_ai``).
 
 Custom strategies: implement ``apply(result, context)`` and pass an instance via
-the ``AFTER_TOOL`` Enforcer's ``strategy`` or ``@protected_tool(post_processor=...)``.
+the ``AFTER_TOOL`` Enforcer's ``strategy`` or ``@protected_tool(strategy=...)``.
 """
 from __future__ import annotations
 

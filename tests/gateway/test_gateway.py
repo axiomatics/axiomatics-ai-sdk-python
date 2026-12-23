@@ -16,7 +16,7 @@ from axiomatics_ai.gateway import GatewayConfig, Route, build_gateway
 from axiomatics_ai.gateway.forwarder import HttpForwarder
 
 from .conftest import FakePdp, bearer, drive_asgi, message_send
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 CANARY = "REACHED-TARGET"
 
@@ -70,7 +70,7 @@ def test_a2a_route_deny_blocks_before_target():
 def _cfg(*routes: Route) -> GatewayConfig:
     return GatewayConfig(
         routes=list(routes),
-        authz=AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
+        authz=AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement()),
         allow_unverified_tokens=True,   # these wiring tests don't send tokens
     )
 
@@ -84,17 +84,18 @@ def test_build_gateway_mounts_every_route_including_many_of_each():
     )
     app = build_gateway(cfg)
     paths = sorted(r.path for r in app.routes)
-    assert paths == ["/billing", "/crm", "/docs", "/support"]   # many a2a + many mcp coexist
+    assert paths == ["/billing", "/crm", "/docs", "/health", "/support"]   # many a2a + many mcp coexist
 
 
 def test_build_gateway_requires_routes():
+    cfg = _cfg()
     with pytest.raises(ValueError, match="at least one route"):
-        build_gateway(_cfg())
+        build_gateway(cfg)
 
 
 # ── Token passthrough and per-route audience ─────────────────────────────────────
 
-def test_mcp_upstream_http_target_never_forwards_incoming_headers():
+def test_mcp_upstream_http_target_is_a_non_forwarding_transport():
     from fastmcp.client.transports.http import StreamableHttpTransport
 
     from axiomatics_ai.gateway.app import _mcp_upstream
@@ -102,9 +103,72 @@ def test_mcp_upstream_http_target_never_forwards_incoming_headers():
     transport = _mcp_upstream(Route("/docs", "http://docs:8000/mcp", protocol="mcp"))
     assert isinstance(transport, StreamableHttpTransport)
     assert transport.url == "http://docs:8000/mcp"
-    assert transport.forward_incoming_headers is False
-    transport.forward_incoming_headers = True  # what the proxy client does — pinned
-    assert transport.forward_incoming_headers is False
+
+
+def _serve_on_free_port(app) -> tuple[object, int]:
+    import socket
+    import threading
+    import time
+
+    import httpx
+    import uvicorn
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    server.install_signal_handlers = lambda: None
+    threading.Thread(target=server.run, daemon=True).start()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            httpx.get(f"http://127.0.0.1:{port}/mcp", timeout=1)
+            return server, port
+        except httpx.HTTPError:
+            time.sleep(0.1)
+    raise RuntimeError("server did not start")
+
+
+@pytest.fixture(scope="module")
+def header_echo_backend():
+    """A real MCP server over HTTP whose tool returns the Authorization header it received."""
+    from fastmcp import FastMCP
+    from fastmcp.server.dependencies import get_http_headers
+
+    backend = FastMCP("echo")
+
+    @backend.tool()
+    def seen_authorization() -> str:
+        return get_http_headers(include={"authorization"}).get("authorization", "<none>")
+
+    server, port = _serve_on_free_port(backend.http_app(path="/mcp"))
+    yield f"http://127.0.0.1:{port}/mcp"
+    server.should_exit = True
+
+
+@pytest.mark.parametrize("mode", ["legacy", "auto"])     # MCP 2025-11-25 and 2026-07-28 clients
+@pytest.mark.parametrize("forward", [False, True])
+def test_mcp_route_forwards_the_callers_token_only_when_the_route_opts_in(header_echo_backend, mode, forward):
+    import asyncio
+
+    from fastmcp import Client
+    from fastmcp.client.transports import StreamableHttpTransport
+
+    from axiomatics_ai import AuthZConfig
+
+    route = Route("/docs", header_echo_backend, protocol="mcp", forward_authorization=forward)
+    gateway = build_gateway(GatewayConfig(routes=[route], authz=AuthZConfig(), allow_unverified_tokens=True))
+    server, port = _serve_on_free_port(gateway)
+    try:
+        async def call():
+            transport = StreamableHttpTransport(f"http://127.0.0.1:{port}/docs/",
+                                                headers={"Authorization": "Bearer caller-token"})
+            async with Client(transport, mode=mode) as client:
+                return (await client.call_tool("seen_authorization", {})).data
+        seen = asyncio.run(call())
+    finally:
+        server.should_exit = True
+    assert seen == ("Bearer caller-token" if forward else "<none>")
 
 
 def test_mcp_upstream_opt_in_and_non_url_targets_unchanged():
@@ -123,7 +187,7 @@ def _identity_config():
     from axiomatics_ai import AgentIdentityContextProvider, JwtVerification
 
     provider = AgentIdentityContextProvider(JwtVerification(issuer="https://idp", audience="https://gateway"))
-    return AuthZConfig(connection=PDPConnection(base_url="http://pdp"), context_provider=provider)
+    return AuthZConfig(connection=PdpConnection(base_url="http://pdp"), context_provider=provider)
 
 
 def test_route_authz_without_audience_is_the_shared_config():
@@ -153,10 +217,12 @@ def test_route_audience_needs_a_verifying_provider():
     from axiomatics_ai.gateway.app import _route_authz
 
     route = Route("/docs", "http://docs/mcp", protocol="mcp", audience="https://docs")
+    config = AuthZConfig()
     with pytest.raises(ValueError, match="audience"):
-        _route_authz(route, AuthZConfig())
+        _route_authz(route, config)
+    cfg = _cfg(route)
     with pytest.raises(ValueError, match="audience"):
-        build_gateway(_cfg(route))
+        build_gateway(cfg)
 
 
 def test_build_gateway_with_route_audiences():
@@ -167,7 +233,7 @@ def test_build_gateway_with_route_audiences():
         ],
         authz=_identity_config(),
     )
-    assert sorted(r.path for r in build_gateway(config).routes) == ["/billing", "/docs"]
+    assert sorted(r.path for r in build_gateway(config).routes) == ["/billing", "/docs", "/health"]
 
 
 # ── tokens must be verified ──────────────────────────────────────────────────────
@@ -183,6 +249,26 @@ def test_build_gateway_refuses_unverified_tokens_by_default():
     config.authz = AuthZConfig(context_provider=DefaultServerContextProvider())   # set explicitly: same
     with pytest.raises(ValueError, match="verifying provider"):
         build_gateway(config)
+
+
+    class _WithSessionId(DefaultServerContextProvider):    # inherits the unverified get_subject
+        def get_environment(self, headers):
+            return {"session_id": headers.get("x-session-id", "")}
+
+    config.authz = AuthZConfig(context_provider=_WithSessionId())
+    with pytest.raises(ValueError, match="verifying provider"):
+        build_gateway(config)
+
+
+def test_build_gateway_accepts_a_subclass_with_its_own_get_subject():
+    from axiomatics_ai.core.config import DefaultServerContextProvider
+
+    class _Verifying(DefaultServerContextProvider):
+        def get_subject(self, headers):
+            return {}
+
+    route = Route("/billing", "http://b", protocol="a2a", agent_name="b")
+    assert build_gateway(GatewayConfig(routes=[route], authz=AuthZConfig(context_provider=_Verifying())))
 
 
 def test_build_gateway_accepts_a_verifying_provider_or_an_explicit_opt_out():

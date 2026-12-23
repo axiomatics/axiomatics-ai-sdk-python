@@ -15,12 +15,12 @@ agent and returns the same instance. It does not wrap or subclass the agent or i
 from google.adk.agents import Agent
 from google.adk.models.lite_llm import LiteLlm
 
-from axiomatics_ai import AuthZConfig, PDPConnection, authorized_adk_agent, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, authorized_adk_agent, standard_tool_enforcement
 
 agent = authorized_adk_agent(
     Agent(model=LiteLlm(model="openai/gpt-5.6-luna"), name="pdp_agent", tools=[mcp_toolset]),
     AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
     ),
 )

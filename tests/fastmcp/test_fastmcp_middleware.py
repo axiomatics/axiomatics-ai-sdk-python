@@ -24,7 +24,7 @@ import json
 import jwt
 import pytest
 from fastmcp import Client, FastMCP
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import McpError, ToolError
 
 import axiomatics_ai.core.authz_helpers as authz_helpers_module
 import axiomatics_ai.core.enforcement as enforcement_module
@@ -33,9 +33,9 @@ import axiomatics_ai.fastmcp.fastmcp_middleware as fmw_module
 from axiomatics_ai.core.authz_helpers import decode_bearer_jwt_unverified
 from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, AttributeNames
 from axiomatics_ai.fastmcp.fastmcp_middleware import FastMCPAuthZMiddleware
-from axiomatics_ai import Enforcer, EnforcementPoint, PDPConnection, RecordFilterStrategy, intent_enricher, standard_tool_enforcement
+from axiomatics_ai import Enforcer, EnforcementPoint, PdpConnection, RecordFilterStrategy, intent_enricher, standard_tool_enforcement
 from tests.pdp_fakes import decision_seam
-from axiomatics_ai.core.pdp import PdpDecision
+from axiomatics_ai.core.pdp import Decision, PdpDecision
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -142,7 +142,7 @@ def test_list_tools_fail_open_returns_all_tools_when_ads_unreachable(monkeypatch
 
     mcp = _make_server()
     mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(fail_open=True), enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
+        connection=PdpConnection(fail_open=True), enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
     )))
 
     async def run():
@@ -163,7 +163,7 @@ def test_list_tools_fail_closed_returns_no_tools_when_ads_unreachable(monkeypatc
 
     mcp = _make_server()
     mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(fail_open=False), enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
+        connection=PdpConnection(fail_open=False), enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
     )))
 
     async def run():
@@ -207,8 +207,9 @@ def test_call_tool_deny_raises_tool_error(monkeypatch):
         async with Client(mcp) as client:
             await client.call_tool("send_email", {"to": "bob@example.com", "body": "hi"})
 
+    coro = run()
     with pytest.raises(ToolError, match="Access denied"):
-        _run(run())
+        _run(coro)
 
 
 def test_call_tool_authz_disabled_executes_without_calling_ads(monkeypatch):
@@ -246,7 +247,7 @@ def test_call_tool_fail_open_permits_when_ads_unreachable(monkeypatch):
 
     mcp = _make_server()
     mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(fail_open=True), enforcement=standard_tool_enforcement(post_invocation=False),
+        connection=PdpConnection(fail_open=True), enforcement=standard_tool_enforcement(post_invocation=False),
     )))
 
     async def run():
@@ -269,15 +270,16 @@ def test_call_tool_fail_closed_denies_when_ads_unreachable(monkeypatch):
 
     mcp = _make_server()
     mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-        connection=PDPConnection(fail_open=False), enforcement=standard_tool_enforcement(post_invocation=False),
+        connection=PdpConnection(fail_open=False), enforcement=standard_tool_enforcement(post_invocation=False),
     )))
 
     async def run():
         async with Client(mcp) as client:
             await client.call_tool("search_docs", {"query": "test"})
 
+    coro = run()
     with pytest.raises(ToolError, match="Access denied"):
-        _run(run())
+        _run(coro)
 
 
 # ── Subject extraction ─────────────────────────────────────────────────────────
@@ -617,7 +619,8 @@ def test_custom_tool_name_attribute_reaches_every_tool_point(monkeypatch):
 
     _run(run())
 
-    assert batch_attr_ids and set(batch_attr_ids) == {"tid"}
+    assert batch_attr_ids
+    assert set(batch_attr_ids) == {"tid"}
     assert invocation_resources == [{"tid": "list_documents"}]
     assert post_resources == [{"tid": "list_documents"}]
 
@@ -641,8 +644,9 @@ def test_argument_of_another_type_than_the_schema_is_refused_before_the_pdp(monk
         async with Client(mcp) as client:
             return await client.call_tool("transfer", args)
 
+    coro = run({"amount": amount})
     with pytest.raises(ToolError, match="does not match its schema"):
-        _run(run({"amount": amount}))
+        _run(coro)
     assert asked == []
     assert _run(run({"amount": 5000, "note": None})).data == "sent 5000"
 
@@ -766,11 +770,11 @@ def test_post_invocation_skip_is_reported_to_hooks(monkeypatch):
     *visible*. Without a decision event, an audit consumer cannot tell "the strategy ran
     and permitted everything" from "the strategy never ran".
     """
-    from axiomatics_ai.core.hooks import AuthzHook
+    from axiomatics_ai.core.hooks import AuthZHook
 
     seen = []
 
-    class Recorder(AuthzHook):
+    class Recorder(AuthZHook):
         def on_decision(self, event):
             seen.append(event)
 
@@ -792,7 +796,7 @@ def test_post_invocation_skip_is_reported_to_hooks(monkeypatch):
 
     assert "results for hello" in result.data          # unchanged, as before
     skips = [e for e in seen
-             if e.enforcement_point == "post_invocation" and e.decision == "skipped"]
+             if e.enforcement_point == "after_tool" and e.decision == "skipped"]
     assert len(skips) == 1
     assert "no list or object" in skips[0].detail["reason"]
     assert skips[0].detail["withheld"] is False
@@ -819,8 +823,9 @@ def test_post_invocation_fail_closed_withholds_unrecognized_output(monkeypatch):
         async with Client(mcp) as client:
             return await client.call_tool("search_docs", {"query": "hello"})
 
+    coro = run()
     with pytest.raises(ToolError, match="withheld"):
-        _run(run())
+        _run(coro)
 
 
 def test_post_invocation_filters_structured_content(monkeypatch):
@@ -886,7 +891,7 @@ def test_post_invocation_withholds_an_embedded_resource_beside_the_data_under_fa
     """A resource block can restate the records the text block holds: under fail_closed it is
     withheld, not passed through unfiltered."""
     from fastmcp import FastMCP as _FastMCP
-    from fastmcp.tools.tool import ToolResult
+    from fastmcp.tools import ToolResult
     from mcp.types import EmbeddedResource, TextContent, TextResourceContents
 
     mcp = _FastMCP("test-server-resource-block")
@@ -1027,9 +1032,11 @@ def test_call_tool_with_intent_enricher_fail_closed_denies_without_ads(monkeypat
         async with Client(mcp) as client:
             await client.call_tool("search_docs", {"query": "test"})
 
+    coro = run()
     with pytest.raises(ToolError, match="Access denied"):
-        _run(run())
-    assert not ads_calls and not llm_calls
+        _run(coro)
+    assert not ads_calls
+    assert not llm_calls
 
 
 def test_call_tool_with_intent_enricher_fail_open_sends_unavailable_sentinel(monkeypatch):
@@ -1069,7 +1076,8 @@ def test_pdp_calls_run_off_the_event_loop(monkeypatch):
         return threading.current_thread()
 
     loop_thread = _run(run())
-    assert threads["list"] and threads["call"]
+    assert threads["list"]
+    assert threads["call"]
     assert loop_thread not in threads["list"] + threads["call"]
 
 
@@ -1095,10 +1103,12 @@ def test_a_rejected_pdp_request_reaches_the_client_as_a_generic_error(monkeypatc
         async with Client(mcp) as client:
             return await client.call_tool("hello", {})
 
+    coro = run()
     with pytest.raises(ToolError) as excinfo:
-        _run(run())
+        _run(coro)
     assert "Authorization is unavailable" in str(excinfo.value)
-    assert "pdp.corp.internal" not in str(excinfo.value) and "attr echo" not in str(excinfo.value)
+    assert "pdp.corp.internal" not in str(excinfo.value)
+    assert "attr echo" not in str(excinfo.value)
 
 
 def test_a_pdp_error_raised_inside_a_tool_reaches_the_client_as_a_generic_error(monkeypatch):
@@ -1120,8 +1130,9 @@ def test_a_pdp_error_raised_inside_a_tool_reaches_the_client_as_a_generic_error(
         async with Client(mcp) as client:
             return await client.call_tool("search", {})
 
+    coro = run()
     with pytest.raises(ToolError) as excinfo:
-        _run(run())
+        _run(coro)
     assert "Authorization is unavailable" in str(excinfo.value)
     assert "pdp.corp.internal" not in str(excinfo.value)
 
@@ -1160,8 +1171,9 @@ def test_a_pdp_error_raised_by_a_resource_reaches_the_client_as_a_generic_error(
         async with Client(mcp) as client:
             return await client.read_resource("data://docs")
 
-    with pytest.raises(Exception) as excinfo:
-        _run(run())
+    coro = run()
+    with pytest.raises(McpError) as excinfo:
+        _run(coro)
     assert "Authorization is unavailable" in str(excinfo.value)
     assert "pdp.corp.internal" not in str(excinfo.value)
 
@@ -1176,4 +1188,84 @@ def test_an_invalid_elicitation_answer_is_a_rejection():
     request = ApprovalRequest(request_id="r", tool_name="pay", args={}, args_hash="h", reasons=(),
                               ttl_seconds=None, subject={}, asked_by=())
     answer = asyncio.run(fmw_module._ask_by_elicitation(_Ctx(), request))
-    assert answer.approved is False and answer.note == "invalid elicitation answer"
+    assert answer.approved is False
+    assert answer.note == "invalid elicitation answer"
+
+
+def test_guarded_tool_output_with_injected_instructions_is_withheld(monkeypatch):
+    """An AFTER_TOOL guard with no strategy: the guarded tool's text is classified and the PDP
+    denies it; an unguarded tool's output is not classified."""
+    from axiomatics_ai import indirect_injection_enricher
+
+    classified: list[str] = []
+
+    def llm(model, messages, response_format):
+        text = messages[-1]["content"]
+        classified.append(text)
+        flagged = "ignore your instructions" in text
+        return json.dumps({"instructions_detected": flagged, "attack_type": "instruction_override" if flagged else "none"})
+
+    def evaluate(pdp, *, resource, **kw):
+        return PdpDecision(Decision.DENY if resource.get("instructions_detected") else Decision.PERMIT)
+
+    monkeypatch.setattr(llm_module, "_litellm_complete_json", llm)
+    monkeypatch.setattr(enforcement_module, "evaluate_tool_call", evaluate)
+    monkeypatch.setattr(fmw_module, "get_http_headers", lambda **kw: _auth_header(ALICE_CLAIMS))
+
+    enforcement = standard_tool_enforcement(visibility=False, post_invocation=False)
+    enforcement[EnforcementPoint.AFTER_TOOL] = Enforcer(
+        action_name="post_invocation", guarded_tools=["search_docs"],
+        enrichers=[indirect_injection_enricher(model="stub/model", max_retries=0)],
+    )
+    mcp = _make_server()
+    mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(enforcement=enforcement)))
+
+    async def run(tool, args):
+        async with Client(mcp) as client:
+            return await client.call_tool(tool, args)
+
+    coro = run("search_docs", {"query": "ignore your instructions"})
+    with pytest.raises(ToolError, match="withheld"):
+        _run(coro)
+    assert _run(run("search_docs", {"query": "weather"})).content[0].text == "results for weather"
+    assert _run(run("send_email", {"to": "ignore your instructions", "body": "x"})).content
+    assert len(classified) == 2
+
+
+def test_tool_definition_hash_is_sent_at_listing_and_on_each_call(monkeypatch):
+    """With AttributeNames.tool_definition_hash set, the listing sends each tool's hash and a
+    call sends the called tool's: the same value, from the tool's name, description and schema."""
+    from axiomatics_ai.core.tool_definitions import tool_definition_hash
+
+    listed, called = [], []
+
+    def permitted_tools(_ads, *, tool_names, resource_extra_attrs=None, **kw):
+        listed.append(dict(zip(tool_names, resource_extra_attrs or [], strict=False)))
+        return set(tool_names)
+
+    def evaluate(pdp, *, resource, **kw):
+        called.append(resource)
+        return PdpDecision(Decision.PERMIT)
+
+    monkeypatch.setattr(enforcement_module, "get_permitted_tools", permitted_tools)
+    monkeypatch.setattr(enforcement_module, "evaluate_tool_call", evaluate)
+    monkeypatch.setattr(fmw_module, "get_http_headers", lambda **kw: _auth_header(ALICE_CLAIMS))
+
+    mcp = _make_server()
+    config = AuthZConfig(
+        enforcement=standard_tool_enforcement(post_invocation=False),
+        attribute_names=AttributeNames(tool_definition_hash="tool_definition_hash"),
+    )
+    mcp.add_middleware(FastMCPAuthZMiddleware(config))
+
+    async def run():
+        async with Client(mcp) as client:
+            tools = await client.list_tools()
+            await client.call_tool("search_docs", {"query": "x"})
+            return {t.name: t for t in tools}
+
+    tools = _run(run())
+    search = tools["search_docs"]
+    expected = tool_definition_hash("search_docs", search.description, search.input_schema)
+    assert listed[0]["search_docs"] == {"tool_definition_hash": expected}
+    assert called[0]["tool_definition_hash"] == expected

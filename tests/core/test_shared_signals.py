@@ -12,7 +12,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from axiomatics_ai import AuditLogHook, AuthZConfig, PDPConnection, SsfReceiver
+from axiomatics_ai import AuditLogHook, AuthZConfig, PdpConnection, SsfReceiver
 from axiomatics_ai.core.shared_signals import SignalRejected
 
 ISSUER = "https://idp.example.com"
@@ -36,7 +36,7 @@ def _set(events=None, *, key=KEY, typ="secevent+jwt", kid="k1", **claims) -> str
 def _receiver(**kwargs) -> tuple[SsfReceiver, list[dict]]:
     """A receiver whose key lookup returns KEY's public key, and the remediation records it causes."""
     records: list[dict] = []
-    config = AuthZConfig(connection=PDPConnection(base_url="http://pdp"), hooks=[AuditLogHook(records.append)])
+    config = AuthZConfig(connection=PdpConnection(base_url="http://pdp"), hooks=[AuditLogHook(records.append)])
     receiver = SsfReceiver(config, issuer=ISSUER, audience=AUDIENCE, jwks_url="https://idp.example.com/jwks", **kwargs)
     other = SimpleNamespace(key=ec.generate_private_key(ec.SECP256R1()).public_key(), public_key_use="sig")
     mine = SimpleNamespace(key=KEY.public_key(), public_key_use="sig")
@@ -72,6 +72,25 @@ class TestHandle:
         receiver.handle(_set(sub_id={"format": "aliases", "identifiers": [
             {"format": "email", "email": "c@example.com"}, {"format": "iss_sub", "iss": ISSUER, "sub": "carol"}]}))
         assert [r["subject"] for r in records] == [{"email": "c@example.com"}, {"user_id": "carol"}]
+
+    def test_kid_less_token_skips_keys_of_another_type(self):
+        # An RSA (and an Ed25519) key listed before the EC key that signed the token: those
+        # keys can't verify an ES256 token, which used to escape as a TypeError (HTTP 500).
+        from cryptography.hazmat.primitives.asymmetric import ed25519, rsa
+
+        receiver, records = _receiver()
+        rsa_key = SimpleNamespace(key=rsa.generate_private_key(public_exponent=65537, key_size=3072).public_key(),
+                                  public_key_use="sig")
+        ed_key = SimpleNamespace(key=ed25519.Ed25519PrivateKey.generate().public_key(), public_key_use="sig")
+        mine = SimpleNamespace(key=KEY.public_key(), public_key_use="sig")
+        receiver._keys = SimpleNamespace(get_jwk_set=lambda: SimpleNamespace(keys=[rsa_key, ed_key, mine]))
+        receiver.handle(_set(kid=None))
+        assert len(records) == 1
+        receiver._keys = SimpleNamespace(get_jwk_set=lambda: SimpleNamespace(keys=[rsa_key, ed_key]))
+        set_jwt = _set(kid=None)
+        with pytest.raises(SignalRejected) as exc:
+            receiver.handle(set_jwt)
+        assert exc.value.error == "invalid_key"
 
     def test_clock_skew_typ_variant_and_kid_less_token_are_accepted(self):
         receiver, records = _receiver()
@@ -125,21 +144,24 @@ class TestHandle:
     ])
     def test_refused_sets(self, token, error):
         receiver, records = _receiver()
+        set_jwt = token()
         with pytest.raises(SignalRejected) as exc:
-            receiver.handle(token())
-        assert exc.value.error == error and exc.value.status == 400
+            receiver.handle(set_jwt)
+        assert exc.value.error == error
+        assert exc.value.status == 400
         assert records == []
 
     def test_authorization_header_is_required_when_configured(self):
         receiver, records = _receiver(authorization="Bearer stream-secret")
+        set_jwt = _set()
         with pytest.raises(SignalRejected) as exc:
-            receiver.handle(_set(), authorization="Bearer wrong")
+            receiver.handle(set_jwt, authorization="Bearer wrong")
         assert (exc.value.error, exc.value.status) == ("authentication_failed", 401)
         receiver.handle(_set(), authorization="Bearer stream-secret")
         assert len(records) == 1
 
     def test_needs_issuer_and_audience_and_refuses_reason_attribute(self):
-        config = AuthZConfig(connection=PDPConnection(base_url="http://pdp"))
+        config = AuthZConfig(connection=PdpConnection(base_url="http://pdp"))
         with pytest.raises(ValueError):
             SsfReceiver(config, issuer="", audience=AUDIENCE)
         with pytest.raises(ValueError, match="reason"):
@@ -148,7 +170,7 @@ class TestHandle:
 
 class TestDiscovery:
     def _receiver(self, issuer: str) -> SsfReceiver:
-        return SsfReceiver(AuthZConfig(connection=PDPConnection(base_url="http://pdp")), issuer=issuer, audience=AUDIENCE)
+        return SsfReceiver(AuthZConfig(connection=PdpConnection(base_url="http://pdp")), issuer=issuer, audience=AUDIENCE)
 
     def test_jwks_uri_from_ssf_configuration(self, monkeypatch):
         fetched = []
@@ -164,8 +186,9 @@ class TestDiscovery:
     @pytest.mark.parametrize("document", [{}, {"jwks_uri": "http://idp.example.com/keys"}, ["not", "a", "dict"]])
     def test_missing_or_insecure_jwks_uri_is_refused(self, monkeypatch, document):
         monkeypatch.setattr(httpx, "get", lambda url, timeout: httpx.Response(200, json=document))
+        receiver = self._receiver(ISSUER)
         with pytest.raises(ValueError, match="jwks_uri"):
-            self._receiver(ISSUER)._discover_jwks_url()
+            receiver._discover_jwks_url()
 
     def test_failed_key_fetch_is_not_retried_per_request(self, monkeypatch):
         fetches = []
@@ -177,8 +200,9 @@ class TestDiscovery:
         monkeypatch.setattr(httpx, "get", down)
         receiver = self._receiver(ISSUER)
         for _ in range(5):
+            set_jwt = _set()
             with pytest.raises(SignalRejected) as exc:
-                receiver.handle(_set())
+                receiver.handle(set_jwt)
             assert (exc.value.error, exc.value.description) == ("invalid_key", "transmitter keys unavailable")
         assert len(fetches) == 1
 
@@ -213,7 +237,8 @@ class TestAsgi:
     def test_refused_set_is_400_with_rfc8935_error(self):
         receiver, _ = _receiver()
         status, body = _asgi(receiver, body=_set(aud="https://other.example.com").encode())
-        assert status == 400 and body["err"] == "invalid_audience"
+        assert status == 400
+        assert body["err"] == "invalid_audience"
 
     def test_method_content_type_and_size(self):
         receiver, _ = _receiver()

@@ -14,14 +14,14 @@ default is `resource_name`).
 """
 import os
 
-from axiomatics_ai import Authorizer, AuthZConfig, LoggingHook, PDPConnection
+from axiomatics_ai import Authorizer, AuthZConfig, LoggingHook, PdpConnection
 
 TOOLS = ["search_docs", "get_account_balance", "send_email"]
 
 
 def main() -> None:
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         hooks=[LoggingHook()],   # optional: log every PDP call and decision
     )
     authz = Authorizer(config)

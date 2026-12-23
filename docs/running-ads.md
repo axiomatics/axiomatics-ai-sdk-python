@@ -5,7 +5,7 @@ serves XACML 3.0 JSON and, from 26.1.6 with `authzen.enabled: true`, OpenID Auth
 the only PDP offering the partial evaluation the RAG path needs. The examples and integration
 tests ship with ADS domain files under [`examples/policies/`](../examples/policies/).
 
-If you run another PDP, skip this page and set `PDPConnection(base_url=..., endpoints=...)` as
+If you run another PDP, skip this page and set `PdpConnection(base_url=..., endpoints=...)` as
 described in [Configuration](configuration.md#endpoints).
 
 ## Files you need

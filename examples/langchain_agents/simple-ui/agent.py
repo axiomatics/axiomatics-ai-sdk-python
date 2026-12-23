@@ -11,9 +11,10 @@ from langchain.agents import create_agent
 from deepagents import create_deep_agent
 from langchain.tools import tool
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import PythonStdioTransport
+from langchain.mcp import MCPAdapter
 
-from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig, PdpConnection, standard_tool_enforcement
 from async_utils import run_async
 from data_models import AppConfig, AppContext
 
@@ -56,7 +57,7 @@ class AppContextProvider:
 
 def _build_middleware(config: AppConfig) -> list:
     mw_config = AuthZConfig(
-        connection=PDPConnection(
+        connection=PdpConnection(
             base_url=config.ads_base_url,
             timeout=config.request_timeout_seconds,
         ),
@@ -75,16 +76,8 @@ def _build_tools(config: AppConfig) -> list:
 
 @lru_cache(maxsize=1)
 def _load_mcp_tools():
-    client = MultiServerMCPClient(
-        {
-            "demo": {
-                "transport": "stdio",
-                "command": sys.executable,
-                "args": [str(Path(__file__).with_name("mcp_server.py"))],
-            }
-        }
-    )
-    return tuple(run_async(client.get_tools()))
+    server = PythonStdioTransport(Path(__file__).with_name("mcp_server.py"), python_cmd=sys.executable)
+    return tuple(run_async(MCPAdapter(server).list_tools()))
 
 
 def _build_model() -> ChatLiteLLM:

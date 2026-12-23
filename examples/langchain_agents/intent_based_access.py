@@ -39,7 +39,7 @@ from axiomatics_ai import (
     Enforcer,
     EnforcementPoint,
     LangChainAgentAuthZMiddleware,
-    PDPConnection,
+    PdpConnection,
     intent_enricher,
 )
 
@@ -107,7 +107,7 @@ def run_turn(config: AuthZConfig, prompt: str, script: list[AIMessage]) -> None:
 def main():
     config = AuthZConfig(
         # List-valued intent attributes need XACML with ADS (its AuthZEN mapping drops lists).
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement={
             EnforcementPoint.BEFORE_TOOL: Enforcer(
                 action_name="tool_invocation",

@@ -38,7 +38,7 @@ load_dotenv()
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.a2a import A2AAuthZMiddleware
-from axiomatics_ai import PDPConnection
+from axiomatics_ai import PdpConnection
 
 PORT = 9103
 
@@ -85,7 +85,7 @@ def build_app(*, authz: bool):
         # ── The one-line integration: identical to the ADK/Strands servers. ────────
         app.add_middleware(
             A2AAuthZMiddleware,
-            config=AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
+            config=AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
             agent_name="billing-agent",
         )
     return app

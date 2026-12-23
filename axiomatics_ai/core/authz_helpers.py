@@ -81,7 +81,7 @@ def resolve_authz_context(
     provider: Any,
     context: Any,
     *,
-    agent_name: str | None = None,
+    acting_agent: str | None = None,
     agent_attribute: str | None = None,
 ) -> ResolvedAuthzContext:
     """Get the subject and environment from a context provider in one call.
@@ -94,18 +94,18 @@ def resolve_authz_context(
     Args:
         provider (ContextProvider): The context provider.
         context (Any): The runtime context or request headers.
-        agent_name (str, optional): The name of the agent in the app making the call, added to
-            the subject as ``agent_attribute`` (``AuthZConfig.acting_agent_attribute``). Not
+        acting_agent (str, optional): The name of the agent in the app making the call, added to
+            the subject as ``agent_attribute`` (``AuthZConfig.attribute_names.acting_agent``). Not
             added to an empty subject (no identity stays no identity), nor over a value the
             provider set.
-        agent_attribute (str, optional): The subject attribute ``agent_name`` is sent as.
+        agent_attribute (str, optional): The subject attribute ``acting_agent`` is sent as.
 
     Returns:
         ResolvedAuthzContext: The subject and environment.
     """
     subject = strip_none(provider.get_subject(context))
-    if subject and agent_name and agent_attribute:
-        subject = {agent_attribute: agent_name, **subject}
+    if subject and acting_agent and agent_attribute:
+        subject = {agent_attribute: acting_agent, **subject}
     return ResolvedAuthzContext(
         subject=subject,
         environment=strip_none(provider.get_environment(context)),
@@ -124,6 +124,7 @@ def get_permitted_tools(
     environment: dict,
     tool_name_attribute: str = "tool_name",
     fail_open: bool = False,
+    resource_extra_attrs: list[dict] | None = None,
 ) -> set[str]:
     """Ask the PDP which tools are permitted, in one batched request.
 
@@ -135,6 +136,8 @@ def get_permitted_tools(
         environment (dict): Environment attributes.
         tool_name_attribute (str): The resource attribute each tool name is sent as.
         fail_open (bool): What an undecided name resolves to.
+        resource_extra_attrs (list[dict], optional): More attributes per tool, parallel to
+            ``tool_names`` (e.g. its definition hash).
 
     Returns:
         set[str]: The permitted tool names (a ``PermittedNames``).
@@ -142,9 +145,10 @@ def get_permitted_tools(
     return pdp_client.check_permission_batch(
         subject=subject,
         action=action,
-        resource_names=tool_names,
+        resources=tool_names,
         environment=environment,
-        resource_attr_id=tool_name_attribute,
+        resource_name_attribute=tool_name_attribute,
+        resource_extra_attrs=resource_extra_attrs,
         fail_open=fail_open,
     )
 
@@ -235,9 +239,9 @@ def get_permitted_records(
     permitted_record_hashes = pdp_client.check_permission_batch(
         subject=subject,
         action=action,
-        resource_names=[rh for _, _, rh in indexed],
+        resources=[rh for _, _, rh in indexed],
         environment=environment,
-        resource_attr_id=key_attribute,
+        resource_name_attribute=key_attribute,
         resource_extra_attrs=[rec for _, rec, _ in indexed],
         fail_open=fail_open,
     )

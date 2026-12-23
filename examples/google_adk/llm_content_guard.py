@@ -40,7 +40,7 @@ from axiomatics_ai import (
     EnforcementPoint,
     EnricherSpec,
     LLMAttributeEnricher,
-    PDPConnection,
+    PdpConnection,
 )
 from axiomatics_ai.core.hooks import LoggingHook
 from axiomatics_ai.google_adk import authorized_adk_agent
@@ -100,7 +100,7 @@ def _output_guard() -> LLMAttributeEnricher:
 def build_agent(ads_url: str):
     agent = Agent(model=LiteLlm(model=MODEL), name="content_guard_agent", instruction=INSTRUCTION)
     config = AuthZConfig(
-        connection=PDPConnection(base_url=ads_url),
+        connection=PdpConnection(base_url=ads_url),
         enforcement={
             EnforcementPoint.BEFORE_MODEL: Enforcer(
                 action_name="before_model", enrichers=[_input_guard()],

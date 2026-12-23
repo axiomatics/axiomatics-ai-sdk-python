@@ -12,6 +12,7 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -61,13 +62,13 @@ class HealthCheckResult:
 
 @dataclass(frozen=True)
 class PdpEndpoints:
-    """Request paths appended to ``PDPConnection.base_url`` for each kind of PDP call.
+    """Request paths appended to ``PdpConnection.base_url`` for each kind of PDP call.
 
     Fields are named by what the call does, not by any vendor's URL. The defaults are the
     paths Axiomatics ADS serves; a PDP that mounts the same protocols elsewhere needs only
     the differing fields overridden::
 
-        PDPConnection(base_url="https://pdp.example", endpoints=PdpEndpoints(decision="/pdp"))
+        PdpConnection(base_url="https://pdp.example", endpoints=PdpEndpoints(decision="/pdp"))
 
     Attributes:
         decision (str): XACML JSON decision requests, single and batch.
@@ -211,14 +212,20 @@ class PdpClient:
         verify (Any): TLS verification: True, False, a CA bundle path, or an ``ssl.SSLContext``.
         cert (Any): A client certificate for mTLS: a path, or a ``(cert, key)`` tuple.
         http_client (httpx.Client, optional): Your own client, used instead of building one.
+        retries (int): How many times a decision request is sent again after a connection
+            error, a timeout, an HTTP 5xx or a 429. Evaluating a policy changes nothing, so
+            this is safe. After the last attempt the PDP counts as unreachable (``fail_open``).
+        retry_backoff_seconds (float): The wait before the first retry; it doubles each time
+            (at most 2 s), and a 429's or 503's ``Retry-After`` of up to 5 s is honoured.
 
     Raises:
         ValueError: ``protocol`` is unsupported, or ``http_client`` is given together with
             ``headers``, ``auth``, ``verify`` or ``cert``.
     """
 
+    # Many keyword-only settings with defaults, mirrored by PdpConnection.
     def __init__(
-        self,
+        self,  # NOSONAR
         base_url: str,
         *,
         timeout: float = 10.0,
@@ -232,13 +239,22 @@ class PdpClient:
         verify: Any = True,
         cert: Any = None,
         http_client: httpx.Client | None = None,
+        retries: int = 2,
+        retry_backoff_seconds: float = 0.2,
     ):
         if protocol not in _SUPPORTED_PROTOCOLS:
             raise ValueError(
                 f"Unsupported PDP protocol {protocol!r}; expected one of {_SUPPORTED_PROTOCOLS}"
             )
+        if retries < 0 or retry_backoff_seconds < 0:
+            raise ValueError("retries and retry_backoff_seconds must not be negative")
+        if "@" in (urlsplit(base_url).netloc or ""):
+            # It would be logged and shown in reprs and error messages; credentials go in auth=.
+            raise ValueError("base_url must not contain credentials: pass them as auth=(user, password) or headers=")
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
+        self.retries = retries
+        self.retry_backoff_seconds = retry_backoff_seconds
         # Default for check_permission / check_permission_batch when the caller passes no
         # explicit fail_open: what to answer when the PDP is unreachable or inconclusive.
         self.fail_open = fail_open
@@ -246,7 +262,7 @@ class PdpClient:
         self.endpoints = endpoints or PdpEndpoints()
         # Wire protocol for check_permission / check_permission_batch. "xacml" posts XACML
         # JSON to /authorize; "authzen" posts to the AuthZEN /access/v1/evaluation(s)
-        # endpoints. get_constraints (CAQ reverse query) is XACML-only regardless — AuthZEN
+        # endpoints. partial_evaluation (CAQ reverse query) is XACML-only regardless — AuthZEN
         # has no partial-evaluation endpoint.
         self.protocol = protocol
         # Observe-only hooks: every wire call emits on_pdp_request / on_pdp_response. A
@@ -452,9 +468,9 @@ class PdpClient:
         *,
         subject: dict,
         action: dict,
-        resource_names: list[str],
+        resources: list[str],
         environment: dict,
-        resource_attr_id: str,
+        resource_name_attribute: str,
         resource_extra_attrs: list[dict] | None = None,
     ) -> dict[str, PdpDecision]:
         """Ask the PDP for one decision per resource name, in one batched request.
@@ -465,11 +481,11 @@ class PdpClient:
         Args:
             subject (dict): Subject attributes, shared by every sub-request.
             action (dict): Action attributes, shared by every sub-request.
-            resource_names (list[str]): One sub-request per name.
+            resources (list[str]): One sub-request per name.
             environment (dict): Environment attributes, shared by every sub-request.
-            resource_attr_id (str): The resource attribute each name is sent as, e.g.
+            resource_name_attribute (str): The resource attribute each name is sent as, e.g.
                 ``"tool_name"``; also how decisions are matched back.
-            resource_extra_attrs (list[dict], optional): A list parallel to ``resource_names``
+            resource_extra_attrs (list[dict], optional): A list parallel to ``resources``
                 adding attributes to each sub-request's resource (e.g. record fields).
 
         Returns:
@@ -483,33 +499,33 @@ class PdpClient:
             request = authzen.build_batch_request(
                 subject=subject,
                 action=action,
-                resource_attr_id=resource_attr_id,
-                resource_names=resource_names,
+                resource_name_attribute=resource_name_attribute,
+                resources=resources,
                 environment=environment,
                 resource_extra_attrs=resource_extra_attrs,
             )
             response = self._authorize(request, endpoint=self.endpoints.authzen_evaluations)
             # AuthZEN returns an ordered list with no echoed attributes → correlate by position.
-            return authzen.parse_batch_response(response, resource_names)
+            return authzen.parse_batch_response(response, resources)
         request = xacml.build_multi_request(
             subject=subject,
             action=action,
-            resource_attr_id=resource_attr_id,
-            resource_names=resource_names,
+            resource_name_attribute=resource_name_attribute,
+            resources=resources,
             environment=environment,
             resource_extra_attrs=resource_extra_attrs,
         )
         # XACML MultiRequest echoes the resource attribute back → match decisions by value.
-        return xacml.parse_multi_response(self._authorize(request), resource_attr_id, resource_names)
+        return xacml.parse_multi_response(self._authorize(request), resource_name_attribute, resources)
 
     def check_permission_batch(
         self,
         *,
         subject: dict,
         action: dict,
-        resource_names: list[str],
+        resources: list[str],
         environment: dict,
-        resource_attr_id: str,
+        resource_name_attribute: str,
         resource_extra_attrs: list[dict] | None = None,
         fail_open: bool | None = None,
     ) -> PermittedNames:
@@ -522,11 +538,11 @@ class PdpClient:
             subject (dict): Subject attributes, shared by every sub-request.
             action (dict): Action attributes, e.g. ``{"name": "tool_visibility"}``; its keys become
                 the action attribute ids.
-            resource_names (list[str]): One sub-request per name.
+            resources (list[str]): One sub-request per name.
             environment (dict): Environment attributes, shared by every sub-request.
-            resource_attr_id (str): The resource attribute each name is sent as, e.g.
+            resource_name_attribute (str): The resource attribute each name is sent as, e.g.
                 ``"tool_name"``.
-            resource_extra_attrs (list[dict], optional): A list parallel to ``resource_names``
+            resource_extra_attrs (list[dict], optional): A list parallel to ``resources``
                 adding attributes to each sub-request's resource (e.g. record fields).
             fail_open (bool, optional): Overrides the client's default for this call.
 
@@ -539,22 +555,22 @@ class PdpClient:
         """
         fail_open = self.fail_open if fail_open is None else fail_open
         subject = strip_none(subject)
-        if not resource_names:
+        if not resources:
             return PermittedNames.of((), answered=True)
         if not subject:
-            return PermittedNames.of(resource_names if fail_open else (), answered=False)
+            return PermittedNames.of(resources if fail_open else (), answered=False)
         decisions = self.evaluate_batch(
             subject=subject,
             action=action,
-            resource_names=resource_names,
+            resources=resources,
             environment=environment,
-            resource_attr_id=resource_attr_id,
+            resource_name_attribute=resource_name_attribute,
             resource_extra_attrs=resource_extra_attrs,
         )
-        extras = resource_extra_attrs or [None] * len(resource_names)
+        extras = resource_extra_attrs or [None] * len(resources)
         permitted: set[str] = set()
-        for name, extra in zip(resource_names, extras, strict=True):
-            resource = {resource_attr_id: name, **(extra or {})}
+        for name, extra in zip(resources, extras, strict=True):
+            resource = {resource_name_attribute: name, **(extra or {})}
             if self.resolve(
                 decisions[name], subject=subject, action=action, resource=resource,
                 environment=environment, fail_open=fail_open,
@@ -563,11 +579,11 @@ class PdpClient:
         # An Indeterminate (or no answer) resolved by fail_open must not be cached.
         answered = all(
             decisions[name].decision in (Decision.PERMIT, Decision.DENY, Decision.NOT_APPLICABLE)
-            for name in resource_names
+            for name in resources
         )
         return PermittedNames.of(permitted, answered=answered)
 
-    def get_constraints(
+    def partial_evaluation(
         self,
         *,
         provided_attributes: list[dict],
@@ -611,7 +627,7 @@ class PdpClient:
             return None
         return raw.get("response", {}) if isinstance(raw, dict) else {}
 
-    def get_simplified_constraints(
+    def partial_evaluation_text(
         self,
         *,
         provided_attributes: list[dict],
@@ -620,18 +636,18 @@ class PdpClient:
         exclude_indeterminate: bool = False,
         context_type: str = "NONE",
     ) -> str | None:
-        """Ask the PDP for the same condition as ``get_constraints``, as display text.
+        """Ask the PDP for the same condition as ``partial_evaluation``, as display text.
 
         Returns ADS's own rendering (e.g. ``"department = finance AND level <= 3"``) to show next
         to the vector-store filter it translates into. It must never drive enforcement: a missing
         rendering means "nothing to display", never "permit everything".
 
         Args:
-            provided_attributes (list[dict]): As for ``get_constraints``.
-            mocked_attributes (list[dict], optional): As for ``get_constraints``.
-            pdp_decision_set (list[str], optional): As for ``get_constraints``.
-            exclude_indeterminate (bool): As for ``get_constraints``.
-            context_type (str): As for ``get_constraints``.
+            provided_attributes (list[dict]): As for ``partial_evaluation``.
+            mocked_attributes (list[dict], optional): As for ``partial_evaluation``.
+            pdp_decision_set (list[str], optional): As for ``partial_evaluation``.
+            exclude_indeterminate (bool): As for ``partial_evaluation``.
+            context_type (str): As for ``partial_evaluation``.
 
         Returns:
             str | None: The rendering, or None (or an empty string) on a transient failure.
@@ -699,10 +715,19 @@ class PdpClient:
         self._dispatcher.pdp_request(endpoint=endpoint, url=url, protocol=self.protocol, request=request)
         start = time.perf_counter()
         try:
-            response = self._http().post(url, json=request, timeout=self.timeout)
+            response = self._post(url, request)
+        except PdpRequestError as exc:
+            # The token endpoint refused the client credentials: a misconfiguration.
+            self._dispatcher.pdp_response(
+                endpoint=endpoint, url=url, protocol=self.protocol,
+                status_code=None, latency_ms=_elapsed_ms(start), error=str(exc),
+            )
+            raise
         except Exception as exc:
             latency_ms = _elapsed_ms(start)
-            logger.exception("PDP request to %s failed (fail_open=%s)", url, self.fail_open)
+            # One line per failure: a PDP outage would otherwise log a traceback per request.
+            logger.warning("PDP request to %s failed (fail_open=%s): %r", url, self.fail_open, exc,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
             self._dispatcher.pdp_response(
                 endpoint=endpoint, url=url, protocol=self.protocol,
                 status_code=None, latency_ms=latency_ms, error=repr(exc),
@@ -710,7 +735,7 @@ class PdpClient:
             return None
 
         latency_ms = _elapsed_ms(start)
-        if 300 <= response.status_code < 500:
+        if 300 <= response.status_code < 500 and response.status_code != 429:
             # Misconfiguration (undeclared attribute, AuthZEN disabled, wrong path/creds, or a
             # redirect to a login page or another host). Fail loudly — fail_open must not mask
             # a request the PDP will always reject.
@@ -737,12 +762,42 @@ class PdpClient:
             )
             return decision
         except Exception as exc:
-            logger.exception("PDP request to %s failed (fail_open=%s)", url, self.fail_open)
+            # One line per failure: a PDP outage would otherwise log a traceback per request.
+            logger.warning("PDP request to %s failed (fail_open=%s): %r", url, self.fail_open, exc,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
             self._dispatcher.pdp_response(
                 endpoint=endpoint, url=url, protocol=self.protocol,
                 status_code=response.status_code, latency_ms=latency_ms, error=repr(exc),
             )
             return None
+
+    def _post(self, url: str, request: AuthorizationRequest) -> httpx.Response:
+        """POST, sent again after a connection error, a timeout, an HTTP 5xx or a 429.
+
+        Returns the last attempt's response, or raises its transport error.
+        """
+        for attempt in range(self.retries + 1):
+            last = attempt == self.retries
+            try:
+                response = self._http().post(url, json=request, timeout=self.timeout)
+            except httpx.TransportError as exc:
+                if last:
+                    raise
+                logger.debug("PDP request to %s failed (%r); retrying", url, exc)
+                time.sleep(self._retry_delay(attempt, None))
+                continue
+            if last or not _is_retryable(response.status_code):
+                return response
+            logger.debug("PDP at %s answered HTTP %s; retrying", url, response.status_code)
+            time.sleep(self._retry_delay(attempt, response))
+        raise AssertionError("unreachable")  # pragma: no cover - the loop always returns or raises
+
+    def _retry_delay(self, attempt: int, response: httpx.Response | None) -> float:
+        delay = min(self.retry_backoff_seconds * 2 ** attempt, _MAX_BACKOFF_SECONDS)
+        retry_after = response.headers.get("retry-after", "") if response is not None else ""
+        if retry_after.isdigit():
+            delay = max(delay, min(float(retry_after), _MAX_RETRY_AFTER_SECONDS))
+        return delay
 
     def _fail_misconfigured(self, endpoint: str, url: str, response: Any, latency_ms: float, message: str) -> None:
         self._dispatcher.pdp_response(
@@ -750,6 +805,15 @@ class PdpClient:
             status_code=response.status_code, latency_ms=latency_ms, error=response.text.strip(),
         )
         raise PdpRequestError(message)
+
+
+_MAX_BACKOFF_SECONDS = 2.0
+_MAX_RETRY_AFTER_SECONDS = 5.0
+
+
+def _is_retryable(status_code: int) -> bool:
+    """A status worth sending the request again for: overloaded or briefly down."""
+    return status_code == 429 or status_code >= 500
 
 
 def _is_json_body(response: Any) -> bool:

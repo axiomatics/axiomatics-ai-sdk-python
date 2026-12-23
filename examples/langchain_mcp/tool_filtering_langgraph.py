@@ -26,11 +26,12 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain_core.messages import HumanMessage
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.tools import load_mcp_tools
+from fastmcp.client.transports import PythonStdioTransport
+from langchain.mcp import MCPAdapter
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.langchain_mcp import authorized_mcp_tools
 
 load_dotenv()
@@ -39,15 +40,12 @@ _LLM_MODEL = os.getenv("LLM_MODEL", "openai/gpt-5.6-luna")
 _LLM_API_BASE = os.getenv("LLM_API_BASE") or None
 
 _CONFIG = AuthZConfig(
-    connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+    connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
     enforcement=standard_tool_enforcement(),
 )
 
-_MCP_CONNECTION = {
-    "transport": "stdio",
-    "command": sys.executable,
-    "args": [str(Path(__file__).with_name("mcp_server.py"))],
-}
+def _mcp_server() -> PythonStdioTransport:
+    return PythonStdioTransport(Path(__file__).with_name("mcp_server.py"), python_cmd=sys.executable)
 
 
 async def build_graph_for_user(user_context: dict):
@@ -55,7 +53,7 @@ async def build_graph_for_user(user_context: dict):
     Build a LangGraph graph whose tool list is already filtered for this user.
     Call once per user session; invoke the returned graph as many times as needed.
     """
-    all_tools = await load_mcp_tools(None, connection=_MCP_CONNECTION)
+    all_tools = await MCPAdapter(_mcp_server()).list_tools()
     tools = authorized_mcp_tools(all_tools, _CONFIG, context=user_context)
     print(f"  permitted tools: {[t.name for t in tools]}")
 

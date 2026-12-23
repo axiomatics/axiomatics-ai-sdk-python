@@ -27,13 +27,13 @@ the RPC method and, when present in the message metadata, a **skill** hint.
 ### Server — protect an agent you expose
 
 ```python
-from axiomatics_ai import A2AAuthZMiddleware, AuthZConfig, PDPConnection
+from axiomatics_ai import A2AAuthZMiddleware, AuthZConfig, PdpConnection
 
 # `app` is any ASGI app hosting an A2A agent — ADK to_a2a(), Strands to_starlette_app(),
 # or a self-wired A2AStarletteApplication().build().
 app.add_middleware(
     A2AAuthZMiddleware,
-    config=AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")),
+    config=AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")),
     agent_name="billing-agent",   # PDP resource label (policy-facing; explicit by design)
 )
 ```
@@ -74,10 +74,10 @@ agent whichever client calls, and cannot be bypassed by a misconfigured or hosti
 
 ```python
 import httpx
-from axiomatics_ai import A2AClientAuthZ, AuthZConfig, PDPConnection
+from axiomatics_ai import A2AClientAuthZ, AuthZConfig, PdpConnection
 
 authz = A2AClientAuthZ(
-    AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")),
+    AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")),
     context={"username": "alice", "tenant_id": "acme"},  # or context_source=callable, per request
     agent_name="billing-agent",
 )
@@ -128,12 +128,12 @@ one-time warning saying so. In production the token is verified by your auth lay
 the agent, or, if the agent is the edge, by `AgentIdentityContextProvider`:
 
 ```python
-from axiomatics_ai import A2AAuthZMiddleware, AgentIdentityContextProvider, AuthZConfig, JwtVerification, PDPConnection
+from axiomatics_ai import A2AAuthZMiddleware, AgentIdentityContextProvider, AuthZConfig, JwtVerification, PdpConnection
 
 app.add_middleware(
     A2AAuthZMiddleware,
     config=AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         context_provider=AgentIdentityContextProvider(
             verification=JwtVerification(issuer="https://idp.example.com", audience="https://billing-agent.example.com"),
         ),

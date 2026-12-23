@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for approval_console
 from approval_console import INVOICES, AuditHook, InvoiceServerContextProvider, list_invoices_text
 
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
 
 load_dotenv()
@@ -60,7 +60,7 @@ def cancel_invoice(invoice_id: str) -> str:
 
 
 mcp.add_middleware(FastMCPAuthZMiddleware(AuthZConfig(
-    connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+    connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
     enforcement=standard_tool_enforcement(visibility=False, post_invocation=False),
     context_provider=InvoiceServerContextProvider(),
     hooks=[AuditHook()],

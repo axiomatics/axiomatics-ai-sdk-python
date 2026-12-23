@@ -8,13 +8,13 @@ you build the options.
 
 ## Attach
 
-`authorized_claude_options(options, config, *, identity)` returns a copy of `options` with PDP
+`authorized_claude_options(options, config, *, context)` returns a copy of `options` with PDP
 enforcement wired in. It keeps any `can_use_tool` and `hooks` already set on the options.
 
 ```python
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
-from axiomatics_ai import AuthZConfig, PDPConnection, authorized_claude_options, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, authorized_claude_options, standard_tool_enforcement
 
 base = ClaudeAgentOptions(
     model=...,
@@ -23,10 +23,10 @@ base = ClaudeAgentOptions(
 options = authorized_claude_options(
     base,
     AuthZConfig(
-        connection=PDPConnection(base_url="http://localhost:8080"),
+        connection=PdpConnection(base_url="http://localhost:8080"),
         enforcement=standard_tool_enforcement(),
     ),
-    identity={"username": "alice"},
+    context={"username": "alice"},
 )
 
 async with ClaudeSDKClient(options=options) as client:   # or query(prompt=..., options=options)
@@ -102,11 +102,11 @@ call is denied, and the refusal is logged with `source: "none"`.
 
 ## Identity
 
-The SDK's callbacks carry no app-supplied identity, so `identity` is captured by closure when
+The SDK's callbacks carry no app-supplied identity, so `context` is captured by closure when
 you call `authorized_claude_options`. Build **one options object per user**; the same options
 cannot serve different subjects.
 
-The `identity` dict is handed to the context provider as the runtime context. With the default
+The `context` dict is handed to the context provider as the runtime context. With the default
 `DefaultClientContextProvider`, the keys `username`, `user_id`, `tenant_id` become subject
 attributes and `session_id` becomes an environment attribute. Pass your own provider via
 `AuthZConfig(context_provider=...)` to map other keys. See [Identity](../identity.md).

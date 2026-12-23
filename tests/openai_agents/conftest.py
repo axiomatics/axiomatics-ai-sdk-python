@@ -25,11 +25,11 @@ class FakePdp(FakePdpBase):
             return resource.get("tool_name") in self.allowed_tools
         return self.permit
 
-    def check_permission_batch(self, *, subject, action, resource_names, environment,
-                               resource_attr_id, resource_extra_attrs=None, fail_open=False) -> set[str]:
+    def check_permission_batch(self, *, subject, action, resources, environment,
+                               resource_name_attribute, resource_extra_attrs=None, fail_open=False) -> set[str]:
         if self.allowed_tools is not None:
-            return {n for n in resource_names if n in self.allowed_tools}
-        return set(resource_names) if self.permit else set()
+            return {n for n in resources if n in self.allowed_tools}
+        return set(resources) if self.permit else set()
 
 
 # ── tiny OpenAI-Agents-shaped fakes (duck-typed by the adapter) ──────────────────

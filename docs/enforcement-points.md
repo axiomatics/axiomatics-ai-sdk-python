@@ -27,7 +27,7 @@ in the policy together. The examples below use the defaults and the default cont
 
 ## Wire formats
 
-Every example request below is shown as **XACML JSON** (`PDPConnection(protocol="xacml")`, the
+Every example request below is shown as **XACML JSON** (`PdpConnection(protocol="xacml")`, the
 default). A *single* request is one `Request` with four categories; a *batch* request uses the
 XACML Multiple Decision Profile: shared subject and action, one `Resource` entry per item, and
 only the identifier (or correlation key) attribute marked `IncludeInResult` so the SDK can match
@@ -44,7 +44,7 @@ order. The policy sees the same attribute ids either way.
 |---|---|---|
 | subject | context provider `get_subject` | `username`, `user_id`, `tenant_id`, `agent_id` (client); every JWT claim, or with `AgentIdentityContextProvider` `user_id`, `agent_id`, `actor_id`, `scopes`, ... (server); plus `agent_name`, the agent in the app making the call ([Sub-agents](#sub-agents)) |
 | action | context provider `get_action` | `name` = the action name |
-| resource | context provider `get_resource` | `tool_name` or `agent_name` (the identifier), plus call arguments or record fields |
+| resource | context provider `get_resource` | `tool_name` or `agent_name` (the identifier), plus call arguments or record fields; `tool_definition_hash` when turned on ([Tool definition hashes](configuration.md#tool-definition-hashes)); `skill_name` for a deepagents skill ([Skills](#skills)) |
 | environment | context provider `get_environment` | `session_id` (client) or nothing (server); at tool invocation also any [intent attributes](intent-based-access.md) |
 
 The resource identifier depends on the point:
@@ -217,6 +217,25 @@ environment also carries what the user asked for, classified from their own mess
 
 They override a same-named attribute from the context provider. Policy and limits on the
 [Intent-based access control](intent-based-access.md) page.
+
+### Skills
+
+A skill is instructions the agent loads when it needs them. ADK's `load_skill` and Strands'
+`skills` tool already send the skill's name as a tool argument (`skill_name`); the Claude Agent
+SDK's `Skill` tool sends `skill`. A deepagents agent reads a skill's `SKILL.md` with its file
+tools, so the LangChain middleware adds `skill_name` (`AuthZConfig.attribute_names.skill`):
+
+- `read_file`, `write_file`, `edit_file` on a file inside a skill's directory: that skill.
+- `ls`, `glob`, `grep` on a directory that contains skills (no path: the whole filesystem): every
+  skill in it, as a list. Write skill rules as denies ("deny when `skill_name` is `x`"): a deny
+  matches any value of a list, so a search over a forbidden skill is refused, while a permit
+  would also match a list that holds other skills.
+- A skill pinned with `pinned_skills` (loaded with no tool call) is decided before the model call
+  as a `read_file` of its `SKILL.md`; a denied one is dropped from `pinned_skills`.
+
+Not covered: skill names and descriptions are in the system prompt from the start, and with a
+backend that runs shell commands (`execute`), a command can read a skill's files: deny `execute`
+where skills must stay closed.
 
 ## 3. Post-invocation
 

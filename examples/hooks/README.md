@@ -8,7 +8,7 @@ from the environment / `.env`.
 | Script | What it shows |
 |---|---|
 | `builtin_logging_hook.py` | The built-in `LoggingHook` — "log every ADS call and every decision". |
-| `custom_hook.py` | A custom `AuthzHook` — build your own audit trail / metrics from the SDK's decision and transport events. |
+| `custom_hook.py` | A custom `AuthZHook` — build your own audit trail / metrics from the SDK's decision and transport events. |
 | `siem_webhook_sink.py` | The built-in `AuditLogHook` (AIMS §11 audit records, hash-chained) with a non-blocking sink that batches records to a SIEM URL (`SIEM_URL`; a local collector otherwise). Needs `domain_all_authz_enabled.yaml`. |
 
 ```bash

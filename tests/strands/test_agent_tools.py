@@ -165,7 +165,8 @@ def test_denied_agent_tool_call_sets_no_caller_context():
     def run():
         engine = _engine(FakePdp(permit=False))
         assert isinstance(engine.before_tool(_agent_tool_event(invocation_state=ALICE)), str)
-        assert _caller_context.get() is None and engine._caller_tokens == {}
+        assert _caller_context.get() is None
+        assert engine._caller_tokens == {}
 
     _isolated(run)
 

@@ -31,7 +31,7 @@ import axiomatics_ai.core.authz_helpers as authz_helpers_module
 import axiomatics_ai.core.enforcement as enforcement_module
 from axiomatics_ai import LangChainAgentAuthZMiddleware, AuthZConfig
 from axiomatics_ai.core.config import DefaultClientContextProvider
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 from tests.pdp_fakes import decision_seam
 
 
@@ -131,7 +131,7 @@ def test_tool_visibility_removes_tools_denied_by_policy(monkeypatch, mode):
         lambda _ads, *, tool_names, **kw: {"search_docs", "get_account_balance"},
     )
     spy = ToolCapturingMiddleware()
-    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
+    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="ok")]),
         tools=BASE_TOOLS,
@@ -154,7 +154,7 @@ def test_tool_visibility_disabled_sends_all_tools_to_model(monkeypatch, mode):
         lambda *a, **kw: ads_calls.append(True) or set(),
     )
     spy = ToolCapturingMiddleware()
-    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=False, invocation=False, post_invocation=False))), spy]
+    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=False, invocation=False, post_invocation=False))), spy]
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="ok")]),
         tools=BASE_TOOLS,
@@ -176,7 +176,7 @@ def test_tool_visibility_fail_open_permits_all_tools_when_ads_is_unreachable(mon
             set(tool_names) if fail_open else set(),
     )
     spy = ToolCapturingMiddleware()
-    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080", fail_open=True), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
+    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080", fail_open=True), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="ok")]),
         tools=BASE_TOOLS,
@@ -197,7 +197,7 @@ def test_tool_visibility_fail_closed_denies_all_tools_when_ads_is_unreachable(mo
             set(tool_names) if fail_open else set(),
     )
     spy = ToolCapturingMiddleware()
-    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080", fail_open=False), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
+    middleware = [LangChainAgentAuthZMiddleware(AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080", fail_open=False), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))), spy]
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="ok")]),
         tools=BASE_TOOLS,
@@ -222,7 +222,7 @@ def test_tool_invocation_denied_returns_access_denied_tool_message(monkeypatch, 
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call",
                         decision_seam(lambda *a, **kw: False))
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("get_account_balance", {"account_id": "ACC-999"}),
@@ -249,7 +249,7 @@ def test_tool_invocation_permitted_executes_tool_and_returns_real_output(monkeyp
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call",
                         decision_seam(lambda *a, **kw: True))
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("get_account_balance", {"account_id": "ACC-001"}),
@@ -276,7 +276,7 @@ def test_tool_invocation_disabled_always_executes_tool_without_asking_ads(monkey
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call",
                         decision_seam(lambda *a, **kw: ads_calls.append(True) or False))
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("get_account_balance", {"account_id": "ACC-001"}),
@@ -290,7 +290,8 @@ def test_tool_invocation_disabled_always_executes_tool_without_asking_ads(monkey
 
     assert not ads_calls, "evaluate_tool_call should not be called when authz is disabled"
     tool_msgs = _tool_messages(result)
-    assert tool_msgs and "Access denied" not in tool_msgs[0].content
+    assert tool_msgs
+    assert "Access denied" not in tool_msgs[0].content
 
 
 # ── Post-invocation ───────────────────────────────────────────────────────────
@@ -305,7 +306,7 @@ def test_post_invocation_removes_records_denied_by_policy(monkeypatch, mode):
         lambda _ads, *, records, **kw: [r for r in records if r.get("doc_type") != "classified"],
     )
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("list_customer_records", {"query": "all"}),
@@ -324,6 +325,7 @@ def test_post_invocation_removes_records_denied_by_policy(monkeypatch, mode):
     assert all(r["doc_type"] != "classified" for r in returned), (
         f"Classified record should have been removed; got: {returned}"
     )
+    assert tool_msgs[0].name == "list_customer_records"   # kept on the rewritten message
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
@@ -335,7 +337,7 @@ def test_post_invocation_disabled_returns_all_records_without_asking_ads(monkeyp
     monkeypatch.setattr(authz_helpers_module, "get_permitted_records",
                         lambda *a, **kw: ads_calls.append(True) or [])
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("list_customer_records", {"query": "all"}),
@@ -362,7 +364,7 @@ def test_post_invocation_non_json_tool_result_is_passed_through_unchanged(monkey
     monkeypatch.setattr(authz_helpers_module, "get_permitted_records",
                         lambda *a, **kw: ads_calls.append(True) or [])
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("get_account_balance", {"account_id": "ACC-001"}),
@@ -402,7 +404,7 @@ def test_post_invocation_filters_records_inside_mcp_content_blocks(monkeypatch, 
 
     monkeypatch.setattr(authz_helpers_module, "get_permitted_records", permitted)
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=True))
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("list_records_as_mcp_blocks", {"query": "all"}),
@@ -416,7 +418,8 @@ def test_post_invocation_filters_records_inside_mcp_content_blocks(monkeypatch, 
 
     assert [r["id"] for r in seen] == ["r1", "r2"]       # the records, never the blocks
     content = _tool_messages(result)[0].content
-    assert isinstance(content, list) and content[0]["type"] == "text"
+    assert isinstance(content, list)
+    assert content[0]["type"] == "text"
     assert json.loads(content[0]["text"]) == [{"id": "r1", "doc_type": "profile"}]
 
 
@@ -456,7 +459,7 @@ def test_custom_provider_maps_nonstandard_subject_fields(monkeypatch, mode):
             captured_subjects.append(subject) or set(tool_names),
     )
     spy = ToolCapturingMiddleware()
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False), context_provider=MyProvider())
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=False, post_invocation=False), context_provider=MyProvider())
     agent = create_agent(
         model=StubChatModel(responses=[AIMessage(content="ok")]),
         tools=BASE_TOOLS,
@@ -499,7 +502,7 @@ def test_custom_provider_injects_extra_resource_attributes_from_context(monkeypa
                         lambda _ads, *, tool_names, **kw: set(tool_names))
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call", decision_seam(capturing_permit))
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False), context_provider=MyProvider())
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False), context_provider=MyProvider())
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("get_account_balance", {"account_id": "ACC-001"}),
@@ -544,7 +547,7 @@ def test_custom_provider_injects_environment_attributes_from_context(monkeypatch
                         lambda _ads, *, tool_names, **kw: set(tool_names))
     monkeypatch.setattr(enforcement_module, "evaluate_tool_call", decision_seam(capturing_permit))
 
-    config = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False), context_provider=MyProvider())
+    config = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"), enforcement=standard_tool_enforcement(visibility=True, invocation=True, post_invocation=False), context_provider=MyProvider())
     agent = create_agent(
         model=StubChatModel(responses=[
             _tool_call_ai_message("search_docs", {"query": "hello"}),

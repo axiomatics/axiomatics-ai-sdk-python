@@ -14,7 +14,7 @@ from fastmcp.exceptions import McpError, PromptError, ResourceError
 from fastmcp.server import create_proxy
 
 import axiomatics_ai.gateway.app as app_module
-from axiomatics_ai import AuthZConfig, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.gateway import Route
 
 
@@ -74,14 +74,24 @@ def test_resources_templates_and_prompts_are_hidden():
 
 @pytest.mark.parametrize("uri", ["data://secret", "data://users/42"])
 def test_reading_a_resource_is_refused(uri):
+    proxy = _proxy()
+
+    def read(client):
+        return client.read_resource(uri)
+
     with pytest.raises((ResourceError, McpError)) as exc_info:
-        _run(_proxy(), lambda c: c.read_resource(uri))
+        _run(proxy, read)
     assert "TOP-SECRET" not in str(exc_info.value)
 
 
 def test_getting_a_prompt_is_refused():
+    proxy = _proxy()
+
+    def get_prompt(client):
+        return client.get_prompt("greet", {"name": "bob"})
+
     with pytest.raises((PromptError, McpError)):
-        _run(_proxy(), lambda c: c.get_prompt("greet", {"name": "bob"}))
+        _run(proxy, get_prompt)
 
 
 def test_without_the_middleware_the_backend_serves_them():
@@ -100,7 +110,7 @@ def test_build_mcp_subapp_adds_tools_only_unless_opted_in(monkeypatch, opt_in, e
     made = []
     real = app_module._tools_only_middleware
     monkeypatch.setattr(app_module, "_tools_only_middleware", lambda: made.append(1) or real())
-    authz = AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080"),
+    authz = AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080"),
                         enforcement=standard_tool_enforcement())
     route = Route("/docs", _backend(), protocol="mcp", mcp_resources_and_prompts=opt_in)
     app_module._build_mcp_subapp(route, authz)

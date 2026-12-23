@@ -39,7 +39,7 @@ class _Entry(NamedTuple):
     lifetime: float    # seconds: the TTL, capped at the caller's credential expiry
 
 
-class AuthzDecisionCacheWithTTL:
+class AuthZDecisionCache:
     """A thread-safe in-memory cache of PDP decisions.
 
     Keys are derived from the full request (subject, action, resource, environment), so a
@@ -175,8 +175,8 @@ class AuthzDecisionCacheWithTTL:
 
     def __repr__(self) -> str:
         if self._disabled:
-            return "AuthzDecisionCacheWithTTL(disabled)"
+            return "AuthZDecisionCache(disabled)"
         return (
-            f"AuthzDecisionCacheWithTTL(size={len(self)}, maxsize={self._cache.maxsize}, "
+            f"AuthZDecisionCache(size={len(self)}, maxsize={self._cache.maxsize}, "
             f"ttl={self._ttl}s)"
         )

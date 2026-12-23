@@ -91,7 +91,8 @@ class TestPausedCalls:
         for key in ("a", "b", "c"):
             paused.put((key,), _request(), ASK)
         assert paused.get(("a",)) is None
-        assert paused.get(("b",)) is not None and paused.get(("c",)) is not None
+        assert paused.get(("b",)) is not None
+        assert paused.get(("c",)) is not None
 
     def test_putting_an_existing_key_makes_it_most_recent(self):
         paused = PausedCalls(maxsize=2)
@@ -99,7 +100,8 @@ class TestPausedCalls:
         paused.put(("b",), _request(), ASK)
         paused.put(("a",), _request(), ASK)
         paused.put(("c",), _request(), ASK)
-        assert paused.get(("b",)) is None and paused.get(("a",)) is not None
+        assert paused.get(("b",)) is None
+        assert paused.get(("a",)) is not None
 
     def test_invalidate_drops_the_matching_subjects_entries_and_counts_them(self):
         paused = PausedCalls()
@@ -107,7 +109,8 @@ class TestPausedCalls:
         paused.put(("a2",), _request({**ALICE, "tenant_id": "t1"}), ASK)
         paused.put(("b1",), _request(BOB), ASK)
         assert paused.invalidate(user_id="alice") == 2
-        assert paused.get(("a1",)) is None and paused.get(("a2",)) is None
+        assert paused.get(("a1",)) is None
+        assert paused.get(("a2",)) is None
         assert paused.get(("b1",)) is not None
 
     def test_invalidate_needs_every_given_attribute_to_match(self):
@@ -196,7 +199,8 @@ class TestPausedKeyedByCaller:
         assert len(pdp.environments) == 2                 # bob's call went to the PDP
         assert pdp.subjects[-1] == BOB
         assert bob.pending is not alice.pending
-        assert bob.pending.subject == BOB and alice.pending.subject == ALICE
+        assert bob.pending.subject == BOB
+        assert alice.pending.subject == ALICE
 
     def test_the_same_caller_still_replays_without_the_pdp(self, pdp):
         config = _config()
@@ -323,13 +327,15 @@ class TestAnswerBoundToThePausedCall:
         """The human saw INV-43; the call resumed with INV-999 (an edited checkpoint)."""
         config = _config()
         shown = _decide(config, can_interrupt=True, call_id="X")
-        assert shown.pending is not None and shown.pending.args == {"invoice_id": "INV-43"}
+        assert shown.pending is not None
+        assert shown.pending.args == {"invoice_id": "INV-43"}
         edited = authorized_tool_invocation(
             pdp=config.build_pdp_client(), cache=None, config=config, surface="test",
             subject=ALICE, action=ACTION, resource={**RESOURCE, "invoice_id": "INV-999"},
             environment={"channel": "chat"}, user_messages=[], approval=APPROVED, call_id="X",
         )
-        assert edited.permitted is False and edited.not_approved is True
+        assert edited.permitted is False
+        assert edited.not_approved is True
 
     def test_the_answer_for_the_call_as_paused_still_counts(self, pdp):
         config = _config()

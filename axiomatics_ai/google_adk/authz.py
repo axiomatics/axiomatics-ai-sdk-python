@@ -32,11 +32,19 @@ app can populate either once per user (``create_session(state=...)``) or per inv
 """
 from __future__ import annotations
 
+import copy
+import hashlib
 import logging
 from typing import Any
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint
+from axiomatics_ai.core.config import (
+    BLOCKED_PROMPT_PLACEHOLDER,
+    AuthZConfig,
+    DefaultClientContextProvider,
+    EnforcementPoint,
+    require_config,
+)
 from axiomatics_ai.core.enforcement import (
     authorized_tool_invocation,
     authorized_tools,
@@ -46,6 +54,7 @@ from axiomatics_ai.core.enforcement import (
 )
 from axiomatics_ai.core.pdp import ApprovalDecision
 from axiomatics_ai.core.post_invocation import PostInvocationContext
+from axiomatics_ai.core.tool_definitions import definition_attribute, definition_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -82,13 +91,13 @@ class _AdkAuthZ:
         return guard_content(
             config=self.config, pdp=self._ads, cache=self._cache, provider=self._provider,
             surface=self._SURFACE, point=point, content=content, run_context=ctx,
-            agent_name=agent_name,
+            acting_agent=agent_name,
         )
 
     def _resolve(self, ctx: dict, adk_context: Any):
         """The subject and environment, with the name of the agent the callback runs for."""
         return resolve_authz_context(
-            self._provider, ctx, agent_name=getattr(adk_context, "agent_name", None),
+            self._provider, ctx, acting_agent=getattr(adk_context, "agent_name", None),
             agent_attribute=self.config.attribute_names.acting_agent,
         )
 
@@ -103,37 +112,47 @@ class _AdkAuthZ:
 
         # BEFORE_MODEL content guard — a block short-circuits the model with a refusal.
         if self.config.enforces(EnforcementPoint.BEFORE_MODEL):
+            _hide_blocked_prompts(callback_context, llm_request)
             prompt = _adk_user_prompt(llm_request)
             if prompt is not None:
                 result = self._guard_model_io(
                     EnforcementPoint.BEFORE_MODEL, prompt, ctx, getattr(callback_context, "agent_name", None),
                 )
                 if result.is_block:
+                    _remember_blocked_prompt(callback_context, llm_request)
                     return _adk_refusal(result.reason)
 
         # TOOL_VISIBILITY — remove denied tools from the request (model still runs).
         if self.config.enforces(EnforcementPoint.TOOL_VISIBILITY):
-            tool_names = list(getattr(llm_request, "tools_dict", {}) or {})
-            if tool_names:
-                resolved = self._resolve(ctx, callback_context)
-                action = self._provider.get_action(
-                    self.config.enforcer(EnforcementPoint.TOOL_VISIBILITY).action_name, ctx
-                )
-                permitted = authorized_tools(
-                    pdp=self._ads,
-                    cache=self._cache,
-                    config=self.config,
-                    surface=self._SURFACE,
-                    subject=resolved.subject,
-                    action=action,
-                    tool_names=tool_names,
-                    environment=resolved.environment,
-                )
-                denied = set(tool_names) - set(permitted)
-                if denied:
-                    _prune_tools(llm_request, permitted, refused_on_call=self.config.enforces(EnforcementPoint.BEFORE_TOOL))
-                    logger.debug("ADK tool visibility [%s]: hiding %s", resolved.subject, sorted(denied))
+            self._hide_denied_tools(ctx, callback_context, llm_request)
         return None  # request mutated in place; do not short-circuit the model
+
+    def _hide_denied_tools(self, ctx: Any, callback_context: Any, llm_request: Any) -> None:
+        tool_names = list(getattr(llm_request, "tools_dict", {}) or {})
+        if not tool_names:
+            return
+        resolved = self._resolve(ctx, callback_context)
+        action = self._provider.get_action(
+            self.config.enforcer(EnforcementPoint.TOOL_VISIBILITY).action_name, ctx
+        )
+        permitted = authorized_tools(
+            pdp=self._ads,
+            cache=self._cache,
+            config=self.config,
+            surface=self._SURFACE,
+            subject=resolved.subject,
+            action=action,
+            tool_names=tool_names,
+            environment=resolved.environment,
+            definition_hashes=(
+                definition_hashes(_tool_definition(t) for t in llm_request.tools_dict.values())
+                if self.config.attribute_names.tool_definition_hash else None
+            ),
+        )
+        denied = set(tool_names) - set(permitted)
+        if denied:
+            _prune_tools(llm_request, permitted, refused_on_call=self.config.enforces(EnforcementPoint.BEFORE_TOOL))
+            logger.debug("ADK tool visibility [%s]: hiding %s", resolved.subject, sorted(denied))
 
     # ── AFTER_MODEL content guard (after_model_callback) ───────────────────────
     def after_model(self, callback_context: Any, llm_response: Any):
@@ -171,6 +190,7 @@ class _AdkAuthZ:
             tool_name, ctx, args=args or {},
             resource_name_attribute=self.config.attribute_names.tool,
         )
+        resource = {**resource, **definition_attribute(self.config, *_tool_definition(tool))}
 
         decision = authorized_tool_invocation(
             pdp=self._ads,
@@ -208,7 +228,7 @@ class _AdkAuthZ:
         Returns the rewritten response, an error dict for withheld output, or None (unchanged).
         """
         post_enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if post_enforcer is None or post_enforcer.strategy is None:
+        if post_enforcer is None:
             return None
         if _is_agent_tool(tool):
             # The wrapped agent is authorized too (authorized_adk_agent walks into it): its own
@@ -218,6 +238,8 @@ class _AdkAuthZ:
         ctx = _state_context(tool_context)
         resolved = self._resolve(ctx, tool_context)
         tool_name = getattr(tool, "name", "")
+        if not post_enforcer.processes_output(tool_name):
+            return None
         action_name = post_enforcer.action_overrides.get(tool_name, post_enforcer.action_name)
         action = self._provider.get_action(action_name, ctx)
         post_ctx = PostInvocationContext(
@@ -247,7 +269,7 @@ class _AdkAuthZ:
         return outcome.content  # None (unchanged) lets ADK keep the original response
 
 
-def authorized_adk_agent(agent: Any, config: AuthZConfig | None = None):
+def authorized_adk_agent(agent: Any, config: AuthZConfig):
     """Attach authorization to an ADK ``Agent`` and every agent below it, and return it.
 
     Adds only the callbacks the config enforces: the BEFORE_MODEL guard and tool visibility
@@ -265,12 +287,12 @@ def authorized_adk_agent(agent: Any, config: AuthZConfig | None = None):
 
     Args:
         agent (Agent): The ADK agent.
-        config (AuthZConfig, optional): What to enforce and where the PDP is.
+        config (AuthZConfig): What to enforce and where the PDP is.
 
     Returns:
         Agent: ``agent``, with the callbacks attached.
     """
-    config = config or AuthZConfig()
+    config = require_config(config, "authorized_adk_agent")
     az = _AdkAuthZ(config)
     for each in _agent_tree(agent):
         _attach(each, az)
@@ -366,6 +388,18 @@ def _adk_confirmation(tool_context: Any) -> ApprovalDecision | None:
     return ApprovalDecision.from_answer({**payload, "approved": getattr(confirmation, "confirmed", False) is True})
 
 
+def _tool_definition(tool: Any) -> tuple[str, str | None, Any]:
+    """A tool's name, description and input schema, from the declaration the model is sent."""
+    name, description, schema = getattr(tool, "name", ""), getattr(tool, "description", None), None
+    get_declaration = getattr(tool, "_get_declaration", None)   # ADK's own (BaseTool)
+    declaration = get_declaration() if callable(get_declaration) else None
+    if declaration is not None:
+        dumped = declaration.model_dump(mode="json", exclude_none=True)
+        description = dumped.get("description", description)
+        schema = dumped.get("parameters_json_schema") or dumped.get("parameters")
+    return name, description, schema
+
+
 def _parts_text(parts: Any) -> str:
     return "".join(getattr(p, "text", "") or "" for p in (parts or []))
 
@@ -394,19 +428,70 @@ def _adk_user_messages(tool_context: Any) -> list[str]:
     return messages
 
 
-def _adk_user_prompt(llm_request: Any) -> str | None:
-    """Get the latest user turn's text from an ``LlmRequest``, or None if it isn't a fresh prompt.
+def _new_user_contents(llm_request: Any) -> list[Any]:
+    """The user turns since the last other turn, oldest first.
 
-    A function-response continuation after a tool ran is not a fresh prompt.
+    Empty when the last turn is not a fresh prompt (a function-response continuation after a
+    tool ran).
     """
-    contents = getattr(llm_request, "contents", None) or []
-    if not contents or getattr(contents[-1], "role", None) != "user":
-        return None
-    parts = getattr(contents[-1], "parts", None) or []
-    if any(getattr(p, "function_response", None) for p in parts):
-        return None  # tool-result continuation, not a new user prompt
-    text = _parts_text(parts).strip()
+    new: list[Any] = []
+    for content in reversed(getattr(llm_request, "contents", None) or []):
+        if getattr(content, "role", None) != "user":
+            break
+        if any(getattr(p, "function_response", None) for p in getattr(content, "parts", None) or []):
+            break  # tool-result continuation, not a new user prompt
+        new.append(content)
+    return new[::-1]
+
+
+def _adk_user_prompt(llm_request: Any) -> str | None:
+    """Get the user's new text from an ``LlmRequest`` (every new user turn), or None."""
+    texts = [_parts_text(getattr(c, "parts", None)).strip() for c in _new_user_contents(llm_request)]
+    text = "\n\n".join(t for t in texts if t)
     return text or None
+
+
+# Session-state key listing the digests of blocked prompts, so later turns can hide them.
+_BLOCKED_PROMPTS_KEY = "axiomatics_blocked_prompts"
+
+
+def _turn_digest(content: Any) -> str:
+    return hashlib.sha256(_parts_text(getattr(content, "parts", None)).strip().encode()).hexdigest()
+
+
+def _remember_blocked_prompt(callback_context: Any, llm_request: Any) -> None:
+    """Record the blocked user turns in the session state (they stay in the session's events)."""
+    state = getattr(callback_context, "state", None)
+    if state is None:
+        return
+    blocked = list(state.get(_BLOCKED_PROMPTS_KEY) or [])
+    blocked += [d for d in map(_turn_digest, _new_user_contents(llm_request)) if d not in blocked]
+    state[_BLOCKED_PROMPTS_KEY] = blocked
+
+
+def _hide_blocked_prompts(callback_context: Any, llm_request: Any) -> None:
+    """Show the model a placeholder in place of each user turn blocked earlier in the session.
+
+    ADK rebuilds the request from the session's events on every model call, and a blocked
+    prompt is one of them; without this, the model would read it on the user's next turn.
+    """
+    state = getattr(callback_context, "state", None)
+    blocked = set((state.get(_BLOCKED_PROMPTS_KEY) if state is not None else None) or [])
+    contents = getattr(llm_request, "contents", None) or []
+    for i, content in enumerate(contents):
+        if getattr(content, "role", None) == "user" and _turn_digest(content) in blocked:
+            contents[i] = _with_placeholder_text(content)
+
+
+def _with_placeholder_text(content: Any) -> Any:
+    """A copy of ``content`` whose text is the placeholder; its other parts are kept."""
+    parts = getattr(content, "parts", None) or []
+    texts = [p for p in parts if getattr(p, "text", None)]
+    placeholder = copy.copy(texts[0])
+    placeholder.text = BLOCKED_PROMPT_PLACEHOLDER
+    hidden = copy.copy(content)
+    hidden.parts = [placeholder, *(p for p in parts if not getattr(p, "text", None))]
+    return hidden
 
 
 def _adk_answer_text(llm_response: Any) -> str | None:

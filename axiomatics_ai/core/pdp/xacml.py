@@ -75,13 +75,13 @@ def _category_entry(entry_id: str, attributes: dict) -> dict:
     return {"Id": entry_id, "Attribute": [_attr(k, v) for k, v in sendable_attributes(attributes).items()]}
 
 
-def _resource_entry(name: str, resource_attr_id: str, extra: dict | None) -> dict:
+def _resource_entry(name: str, resource_name_attribute: str, extra: dict | None) -> dict:
     """Build one ``Resource`` entry of a MultiRequest.
 
     The correlation attribute (echoed back via ``IncludeInResult``) plus any extra per-resource
     attributes.
     """
-    attrs = [_attr(resource_attr_id, name, include_in_result=True)]
+    attrs = [_attr(resource_name_attribute, name, include_in_result=True)]
     attrs += [_attr(k, v) for k, v in sendable_attributes(extra).items()]
     return {"Id": name, "Attribute": attrs}
 
@@ -114,23 +114,23 @@ def build_multi_request(
     *,
     subject: dict,
     action: dict,
-    resource_attr_id: str,
-    resource_names: list[str],
+    resource_name_attribute: str,
+    resources: list[str],
     environment: dict | None = None,
     resource_extra_attrs: list[dict] | None = None,
 ) -> dict:
     """Build a MultiRequest (Multiple Decision Profile) pairing the subject with each resource.
 
-    Each Resource entry marks its ``resource_attr_id`` attribute ``IncludeInResult: True`` (and
+    Each Resource entry marks its ``resource_name_attribute`` attribute ``IncludeInResult: True`` (and
     nothing else), so decisions can be matched back by value.
 
     Args:
         subject (dict): Subject attributes, shared by every sub-request.
         action (dict): Action attributes, shared by every sub-request.
-        resource_attr_id (str): The attribute each resource name is sent as.
-        resource_names (list[str]): One sub-request per name.
+        resource_name_attribute (str): The attribute each resource name is sent as.
+        resources (list[str]): One sub-request per name.
         environment (dict, optional): Environment attributes, shared by every sub-request.
-        resource_extra_attrs (list[dict], optional): A list parallel to ``resource_names``
+        resource_extra_attrs (list[dict], optional): A list parallel to ``resources``
             adding attributes to each resource (e.g. ``doc_type`` for record filtering).
 
     Returns:
@@ -138,16 +138,16 @@ def build_multi_request(
     """
     env = environment or {}
     ref_ids = ["subject", "action"] + (["env"] if env else [])
-    extras = paired_extras(resource_names, resource_extra_attrs)
+    extras = paired_extras(resources, resource_extra_attrs)
     request: dict = {
         "MultiRequests": {
-            "RequestReference": [{"ReferenceId": [*ref_ids, name]} for name in resource_names]
+            "RequestReference": [{"ReferenceId": [*ref_ids, name]} for name in resources]
         },
         "AccessSubject": [_category_entry("subject", subject)],
         "Action": [_category_entry("action", action)],
         "Resource": [
-            _resource_entry(name, resource_attr_id, extra)
-            for name, extra in zip(resource_names, extras, strict=True)
+            _resource_entry(name, resource_name_attribute, extra)
+            for name, extra in zip(resources, extras, strict=True)
         ],
     }
     if env:
@@ -245,20 +245,20 @@ def _echoed_value(attribute: Any, attr_id: str) -> str | None:
 
 
 def parse_multi_response(
-    response: Any, attr_id: str, resource_names: list[str],
+    response: Any, attr_id: str, resources: list[str],
 ) -> dict[str, PdpDecision]:
     """Read a MultiRequest response: one decision per name, matched by the echoed attribute.
 
     Args:
         response (Any): The response body, or None when the PDP was unreachable.
         attr_id (str): The attribute each result echoes.
-        resource_names (list[str]): The names that were asked about.
+        resources (list[str]): The names that were asked about.
 
     Returns:
         dict[str, PdpDecision]: Each name's decision; a name no result is about has no
         decision.
     """
-    decisions = {name: PdpDecision(None) for name in resource_names}
+    decisions = {name: PdpDecision(None) for name in resources}
     results = response.get("Response", []) if isinstance(response, dict) else []
     for result in results if isinstance(results, list) else []:
         if not isinstance(result, dict):

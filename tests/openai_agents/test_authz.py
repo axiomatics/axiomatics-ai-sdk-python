@@ -49,7 +49,8 @@ def test_invocation_allows_permitted():
 def test_invocation_blocks_denied():
     az = _engine(FakePdp(allowed_tools={"search_docs"}))
     denial = az.invocation_denial(ALICE, "send_email", {"to": "a@b.c"}, [])
-    assert isinstance(denial, str) and "Access denied" in denial
+    assert isinstance(denial, str)
+    assert "Access denied" in denial
 
 
 def test_invocation_forwards_args_as_resource_attrs():
@@ -57,7 +58,8 @@ def test_invocation_forwards_args_as_resource_attrs():
     az = _engine(fake)
     az.invocation_denial(ALICE, "get_account_balance", {"account_id": "ACC-001"}, [])
     resource = fake.calls[-1]["resource"]
-    assert resource["tool_name"] == "get_account_balance" and resource["account_id"] == "ACC-001"
+    assert resource["tool_name"] == "get_account_balance"
+    assert resource["account_id"] == "ACC-001"
 
 
 # ── engine: post-invocation ────────────────────────────────────────────────────────
@@ -109,7 +111,8 @@ def test_wrapped_tool_blocks_invocation():
     _inject_ads(agent, FakePdp(allowed_tools={"search_docs"}))
     tools = asyncio.run(agent.get_all_tools(FakeRunContext(ALICE)))
     out = asyncio.run(tools[0].on_invoke_tool(FakeToolContext(ALICE), "{}"))
-    assert isinstance(out, str) and "Access denied" in out    # blocked, tool body not returned
+    assert isinstance(out, str)
+    assert "Access denied" in out  # blocked, tool body not returned
 
 
 def test_wrapped_tool_filters_post_records():
@@ -208,7 +211,8 @@ def test_wrapped_tool_denied_without_user_messages_fail_closed(monkeypatch):
     _inject_ads(agent, fake)
     tools = asyncio.run(agent.get_all_tools(FakeRunContext(ALICE)))
     out = asyncio.run(tools[0].on_invoke_tool(FakeToolContext(ALICE, []), "{}"))
-    assert isinstance(out, str) and "Access denied" in out
+    assert isinstance(out, str)
+    assert "Access denied" in out
     assert fake.calls == []                                            # PDP never consulted
 
 
@@ -239,4 +243,6 @@ def test_wrapped_tool_asks_the_pdp_off_the_event_loop():
         return threading.current_thread(), await tools[0].on_invoke_tool(FakeToolContext(ALICE), "{}")
 
     loop_thread, out = asyncio.run(run())
-    assert out == "ok" and threads and threads[0] is not loop_thread
+    assert out == "ok"
+    assert threads
+    assert threads[0] is not loop_thread

@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def _authz_middleware_chain(
-    config: AuthZConfig, middleware: list | None, agent_name: str | None = None,
+    config: AuthZConfig, middleware: list | None, acting_agent: str | None = None,
 ) -> list:
     """Put ``LangChainAgentAuthZMiddleware(config)`` first in the caller's middleware.
 
@@ -43,7 +43,7 @@ def _authz_middleware_chain(
     caller = list(middleware or [])
     if any(isinstance(m, LangChainAgentAuthZMiddleware) for m in caller):
         return caller
-    return [LangChainAgentAuthZMiddleware(config, agent_name=agent_name), *caller]
+    return [LangChainAgentAuthZMiddleware(config, acting_agent=acting_agent), *caller]
 
 
 # Set on the graphs these factories build, so a deep agent can tell an authorized compiled

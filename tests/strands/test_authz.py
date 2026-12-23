@@ -82,7 +82,8 @@ def test_invocation_allows_permitted_tool():
 def test_invocation_blocks_denied_tool_with_reason():
     az = _engine(FakePdp(allowed_tools={"search_docs"}))
     reason = az.before_tool(FakeToolEvent("send_email", {"to": "a@b.c"}, invocation_state=ALICE))
-    assert isinstance(reason, str) and "Access denied" in reason
+    assert isinstance(reason, str)
+    assert "Access denied" in reason
 
 
 def test_invocation_forwards_args_as_resource_attrs():
@@ -90,7 +91,8 @@ def test_invocation_forwards_args_as_resource_attrs():
     az = _engine(fake)
     az.before_tool(FakeToolEvent("get_account_balance", {"account_id": "ACC-001"}, invocation_state=ALICE))
     resource = fake.calls[-1]["resource"]
-    assert resource["tool_name"] == "get_account_balance" and resource["account_id"] == "ACC-001"
+    assert resource["tool_name"] == "get_account_balance"
+    assert resource["account_id"] == "ACC-001"
 
 
 # ── identity carriers (bind-once state + per-invoke invocation_state) ─────────────
@@ -138,7 +140,8 @@ def test_post_invocation_filters_a_native_tool_result():
     result = {"toolUseId": "t1", "status": "success", "content": [{"text": json.dumps(recs)}]}
     az = _engine(FakePdp(permit=False))
     out = az.after_tool(FakeToolEvent("search_docs", invocation_state=ALICE, result=result))
-    assert out["toolUseId"] == "t1" and json.loads(out["content"][0]["text"]) == []
+    assert out["toolUseId"] == "t1"
+    assert json.loads(out["content"][0]["text"]) == []
 
 
 def test_post_invocation_filters_a_json_block():
@@ -289,7 +292,8 @@ def test_before_tool_denies_without_user_messages_fail_closed(monkeypatch):
     fake = FakePdp(permit=True)
     az = _engine(fake, _intent_config())
     reason = az.before_tool(FakeToolEvent("send_email", invocation_state=ALICE))
-    assert isinstance(reason, str) and "Access denied" in reason
+    assert isinstance(reason, str)
+    assert "Access denied" in reason
     assert fake.calls == []
 
 
@@ -304,7 +308,8 @@ def test_post_invocation_fail_closed_withholds_plain_text():
     az = _engine(FakePdp(permit=True), AuthZConfig(enforcement=enforcement))
     result = {"toolUseId": "t1", "status": "success", "content": [{"text": "hi there"}]}
     out = az.after_tool(FakeToolEvent("greet", invocation_state=ALICE, result=result))
-    assert out["status"] == "error" and out["toolUseId"] == "t1"
+    assert out["status"] == "error"
+    assert out["toolUseId"] == "t1"
     assert "withheld" in out["content"][0]["text"]
 
 

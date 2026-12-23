@@ -34,12 +34,12 @@ class BatchRecordingPdp(FakePdp):
         super().__init__(*args, **kwargs)
         self.batches: list[dict] = []
 
-    def check_permission_batch(self, *, subject, action, resource_names, environment,
-                               resource_attr_id, resource_extra_attrs=None, fail_open=False) -> set[str]:
-        self.batches.append({"subject": subject, "action": action, "names": sorted(resource_names)})
+    def check_permission_batch(self, *, subject, action, resources, environment,
+                               resource_name_attribute, resource_extra_attrs=None, fail_open=False) -> set[str]:
+        self.batches.append({"subject": subject, "action": action, "names": sorted(resources)})
         return super().check_permission_batch(
-            subject=subject, action=action, resource_names=resource_names, environment=environment,
-            resource_attr_id=resource_attr_id, resource_extra_attrs=resource_extra_attrs, fail_open=fail_open,
+            subject=subject, action=action, resources=resources, environment=environment,
+            resource_name_attribute=resource_name_attribute, resource_extra_attrs=resource_extra_attrs, fail_open=fail_open,
         )
 
 
@@ -81,7 +81,8 @@ class TestWithoutDeniedUncheckedTools:
         fake = BatchRecordingPdp(allowed_tools=set())
         tools = [FakeTool("a"), FakeTool("b")]
         assert _without_denied_unchecked_tools(ALICE, tools, self._engine(fake)) == tools
-        assert fake.batches == [] and fake.calls == []
+        assert fake.batches == []
+        assert fake.calls == []
 
     def test_all_permitted_keeps_everything(self):
         fake = BatchRecordingPdp(permit=True)
@@ -110,12 +111,13 @@ class TestHostedToolsThroughTheAgent:
         agent = self._agent(_config(hooks=[recorder]), fake)
         tools = asyncio.run(agent.get_all_tools(RunContextWrapper(context=dict(ALICE))))
         assert sorted(t.name for t in tools) == ["lookup", "web_search"]   # file_search removed
-        hosted = [e for e in recorder.events if e.enforcement_point == "tool_invocation"]
+        hosted = [e for e in recorder.events if e.enforcement_point == "before_tool"]
         assert len(hosted) == 1
         assert hosted[0].action == {"name": "tool_call"}
         assert hosted[0].resource == {"tool_names": ["file_search", "web_search"]}
         visibility = [e for e in recorder.events if e.enforcement_point == "tool_visibility"]
-        assert len(visibility) == 1 and visibility[0].action == {"name": "tool_visibility"}
+        assert len(visibility) == 1
+        assert visibility[0].action == {"name": "tool_visibility"}
 
     def test_only_visibility_enforced_asks_nothing_extra(self):
         fake = BatchRecordingPdp(allowed_tools={"lookup", "web_search"})
@@ -185,12 +187,14 @@ class TestSharedFunctionTool:
         tool, _a, _b, fake_a, fake_b = self._setup()
         for i, agent in enumerate((Agent(name="stranger"), None)):
             assert self._call(tool, agent, f"c{i}") == f"found c{i}"
-        assert len(fake_a.calls) == 2 and fake_b.calls == []
+        assert len(fake_a.calls) == 2
+        assert fake_b.calls == []
         assert all(c["subject"]["agent_name"] == "a" for c in fake_a.calls)
 
     def test_denied_by_the_calling_agents_policy(self):
         tool, a, b, fake_a, fake_b = self._setup()
         fake_b.permit = False
         out = self._call(tool, b)
-        assert isinstance(out, str) and "Access denied" in out
+        assert isinstance(out, str)
+        assert "Access denied" in out
         assert self._call(tool, a, "c2") == "found c2"

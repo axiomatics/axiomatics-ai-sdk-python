@@ -13,7 +13,7 @@ from axiomatics_ai import (
     ColumnMaskStrategy,
     Enforcer,
     EnforcementPoint,
-    PDPConnection,
+    PdpConnection,
     RecordFilterStrategy,
     AttributeNames,
     EnricherSpec,
@@ -53,7 +53,7 @@ def test_action_name_empty_when_missing():
 # ── AuthZConfig.validate() ──────────────────────────────────────────────────────────
 
 def test_validate_clean_config_has_no_problems():
-    cfg = AuthZConfig(connection=PDPConnection(), enforcement=standard_tool_enforcement())
+    cfg = AuthZConfig(connection=PdpConnection(), enforcement=standard_tool_enforcement())
     assert cfg.validate() == []
 
 
@@ -123,7 +123,7 @@ def test_validate_column_mask_is_ok():
 
 def test_validate_flags_retrieval_with_authzen():
     cfg = AuthZConfig(
-        connection=PDPConnection(protocol="authzen"),
+        connection=PdpConnection(protocol="authzen"),
         retrieval=RetrievalConfig(),
     )
     assert any("authzen" in p.lower() and "xacml" in p.lower() for p in cfg.validate())
@@ -143,11 +143,23 @@ def test_validate_presets_at_their_points_are_ok():
 
 
 @pytest.mark.parametrize("point", [
-    EnforcementPoint.TOOL_VISIBILITY, EnforcementPoint.AFTER_TOOL, EnforcementPoint.A2A_INVOCATION,
+    EnforcementPoint.TOOL_VISIBILITY, EnforcementPoint.A2A_INVOCATION,
 ])
 def test_validate_flags_enrichers_at_a_point_that_never_runs_them(point):
     problems = _at(point, intent_enricher(model="stub/model")).validate()
     assert f"Enforcer at {point.value} sets enrichers, which never run at this point." in problems
+
+
+def test_validate_flags_after_tool_enrichers_with_no_guarded_tools():
+    problems = _at(EnforcementPoint.AFTER_TOOL, pii_enricher(model="stub/model")).validate()
+    assert "Enforcer at after_tool sets enrichers but no guarded_tools, so they never run." in problems
+
+
+def test_validate_flags_guarded_tools_outside_after_tool():
+    config = AuthZConfig(enforcement={
+        EnforcementPoint.BEFORE_TOOL: Enforcer(action_name="t", guarded_tools=["fetch"]),
+    })
+    assert any("guarded_tools" in p and "AFTER_TOOL-only" in p for p in config.validate())
 
 
 def test_validate_flags_enricher_outside_its_allowed_points():
@@ -199,13 +211,15 @@ def test_validate_flags_zero_user_message_window_at_before_tool():
 
 def test_validate_flags_intent_enrichers_with_authzen():
     cfg = AuthZConfig(
-        connection=PDPConnection(protocol="authzen"),
+        connection=PdpConnection(protocol="authzen"),
         enforcement={EnforcementPoint.BEFORE_TOOL: Enforcer(
             action_name="tool_invocation", enrichers=[intent_enricher(model="stub/model")],
         )},
     )
     problems = cfg.validate()
-    assert len(problems) == 1 and "protocol='xacml'" in problems[0] and "lists" in problems[0]
+    assert len(problems) == 1
+    assert "protocol='xacml'" in problems[0]
+    assert "lists" in problems[0]
 
 
 def test_validate_intent_enrichers_with_xacml_are_ok():
@@ -214,7 +228,7 @@ def test_validate_intent_enrichers_with_xacml_are_ok():
 
 def test_misplaced_enricher_is_logged_at_construction(caplog):
     with caplog.at_level("WARNING"):
-        _at(EnforcementPoint.AFTER_TOOL, intent_enricher(model="stub/model"))
+        _at(EnforcementPoint.A2A_INVOCATION, intent_enricher(model="stub/model"))
     assert any("never run at this point" in r.message for r in caplog.records)
 
 
@@ -228,11 +242,13 @@ def test_post_init_logs_problems(caplog):
 
 def test_summary_lists_enforced_points_and_connection():
     cfg = AuthZConfig(
-        connection=PDPConnection(base_url="http://ads:9999", protocol="authzen"),
+        connection=PdpConnection(base_url="http://ads:9999", protocol="authzen"),
         enforcement=standard_tool_enforcement(invocation=False, post_invocation=False),
     )
     s = cfg.summary()
-    assert "http://ads:9999" in s and "authzen" in s and "tool_visibility" in s
+    assert "http://ads:9999" in s
+    assert "authzen" in s
+    assert "tool_visibility" in s
 
 
 def test_summary_none_when_nothing_enforced():
@@ -247,8 +263,11 @@ def test_healthcheck_ok(monkeypatch):
         return httpx.Response(200, request=httpx.Request("GET", url))
     patch_pdp_http(monkeypatch, "get", fake_get)
     r = PdpClient("http://localhost:8080").healthcheck()
-    assert r.ok and bool(r) is True
-    assert r.status_code == 200 and r.error is None and r.latency_ms is not None
+    assert r.ok
+    assert bool(r) is True
+    assert r.status_code == 200
+    assert r.error is None
+    assert r.latency_ms is not None
 
 
 def test_healthcheck_bad_status(monkeypatch):
@@ -257,7 +276,9 @@ def test_healthcheck_bad_status(monkeypatch):
         lambda url, timeout: httpx.Response(503, request=httpx.Request("GET", url)),
     )
     r = PdpClient("http://localhost:8080").healthcheck()
-    assert not r and r.status_code == 503 and "503" in r.error
+    assert not r
+    assert r.status_code == 503
+    assert "503" in r.error
 
 
 def test_healthcheck_unreachable_does_not_raise(monkeypatch):
@@ -265,7 +286,9 @@ def test_healthcheck_unreachable_does_not_raise(monkeypatch):
         raise httpx.ConnectError("nope")
     patch_pdp_http(monkeypatch, "get", boom)
     r = PdpClient("http://localhost:8080").healthcheck()
-    assert not r and r.status_code is None and "could not reach PDP" in r.error
+    assert not r
+    assert r.status_code is None
+    assert "could not reach PDP" in r.error
 
 
 def test_check_connection_delegates(monkeypatch):
@@ -273,18 +296,20 @@ def test_check_connection_delegates(monkeypatch):
         monkeypatch, "get",
         lambda url, timeout: httpx.Response(200, request=httpx.Request("GET", url)),
     )
-    assert AuthZConfig(connection=PDPConnection(base_url="http://x:1")).check_connection().ok
+    assert AuthZConfig(connection=PdpConnection(base_url="http://x:1")).check_connection().ok
 
 
 def test_client_repr_shows_key_fields():
     r = repr(PdpClient("http://localhost:8080/", protocol="xacml", fail_open=True))
-    assert "PdpClient(" in r and "fail_open=True" in r and "xacml" in r
+    assert "PdpClient(" in r
+    assert "fail_open=True" in r
+    assert "xacml" in r
 
 
 # ── decision cache clear() / __len__ / __repr__ ─────────────────────────────────────
 
 def test_cache_len_clear_and_repr():
-    cache = AuthZConfig(connection=PDPConnection(cache_ttl_seconds=300, cache_maxsize=8)).build_cache()
+    cache = AuthZConfig(connection=PdpConnection(cache_ttl_seconds=300, cache_maxsize=8)).build_cache()
     assert len(cache) == 0
     cache.set({"u": "a"}, {"name": "x"}, {"name": "t"}, {}, True)
     assert len(cache) == 1
@@ -294,7 +319,7 @@ def test_cache_len_clear_and_repr():
 
 
 def test_disabled_cache_len_and_repr():
-    cache = AuthZConfig(connection=PDPConnection(cache_ttl_seconds=0)).build_cache()
+    cache = AuthZConfig(connection=PdpConnection(cache_ttl_seconds=0)).build_cache()
     assert len(cache) == 0
     cache.clear()  # no-op, must not raise
     assert "disabled" in repr(cache)

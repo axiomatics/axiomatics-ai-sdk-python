@@ -133,7 +133,8 @@ def test_after_tool_subject_names_the_agent():
     out = _engine(fake).after_tool(FakeTool("list_docs"), {}, _AgentContext(ALICE, "researcher"),
                                    {"items": [{"id": 1}]})
     assert out == {"items": [{"id": 1}]}
-    assert seen and all(s == {"username": "alice", "agent_name": "researcher"} for s in seen)
+    assert seen
+    assert all(s == {"username": "alice", "agent_name": "researcher"} for s in seen)
 
 
 # ── AgentTool results ────────────────────────────────────────────────────────────
@@ -142,4 +143,5 @@ def test_after_tool_skips_an_agent_tool():
     fake = FakePdp(permit=False)                                # deny-all would drop every record
     tool = AgentTool(agent=LlmAgent(name="inner", model=MODEL))
     out = _engine(fake).after_tool(tool, {}, _AgentContext(ALICE, "root"), {"items": [{"id": 1}]})
-    assert out is None and fake.calls == []
+    assert out is None
+    assert fake.calls == []

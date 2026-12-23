@@ -36,8 +36,8 @@ from langchain_qdrant import QdrantVectorStore
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import Distance, VectorParams
 
-from axiomatics_ai import AuthZConfig, authz_context, to_authorized_vectorstore
-from axiomatics_ai import PDPConnection, RetrievalConfig
+from axiomatics_ai import AuthZConfig, authz_context, authorized_vectorstore
+from axiomatics_ai import PdpConnection, RetrievalConfig
 
 _PDP_BASE_URL = os.getenv("PDP_BASE_URL", "http://localhost:8080")
 _VECTOR_SIZE = 32
@@ -90,10 +90,10 @@ def _build_store() -> QdrantVectorStore:
 
 
 def main() -> None:
-    config = AuthZConfig(connection=PDPConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
+    config = AuthZConfig(connection=PdpConnection(base_url=_PDP_BASE_URL), retrieval=RetrievalConfig(), context_provider=UserContextProvider())
 
     # Wrap once; the same shared store/retriever is reused for every user.
-    store = to_authorized_vectorstore(_build_store(), config)
+    store = authorized_vectorstore(_build_store(), config)
     retriever = store.as_retriever(search_kwargs={"k": 10})
 
     alice = UserContext(username="alice", department="engineering", level=2)

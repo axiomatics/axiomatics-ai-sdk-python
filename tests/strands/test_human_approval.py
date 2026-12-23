@@ -83,7 +83,8 @@ def test_pauses_with_the_approval_request(pdp):
     assert result.stop_reason == "interrupt"
     (pause,) = result.interrupts
     assert pause.name == "axiomatics-approval"
-    assert pause.reason["type"] == "axiomatics.approval_request" and pause.reason["tool_name"] == "pay_invoice"
+    assert pause.reason["type"] == "axiomatics.approval_request"
+    assert pause.reason["tool_name"] == "pay_invoice"
     assert ran == []
 
 

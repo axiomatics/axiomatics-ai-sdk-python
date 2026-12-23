@@ -7,7 +7,7 @@ from langchain_core.vectorstores import InMemoryVectorStore
 from axiomatics_ai.core.config import AuthZConfig
 from axiomatics_ai.rag.filtering import compute_filter
 from tests.rag.conftest import BET_DENY_ALL, BET_DEPT_OR_PUBLIC, BET_PERMIT_ALL
-from axiomatics_ai import PDPConnection, RetrievalConfig
+from axiomatics_ai import AuthZHook, PdpConnection, RetrievalConfig
 
 
 class _Provider:
@@ -26,7 +26,7 @@ class _Pdp:
         self.bet = bet
         self.provided = None
 
-    def get_constraints(self, *, provided_attributes):
+    def partial_evaluation(self, *, provided_attributes):
         self.provided = provided_attributes
         return self.bet
 
@@ -78,11 +78,41 @@ def test_custom_retrieval_action_name():
 
 
 def test_ads_unreachable_fails_closed():
-    outcome, _ = _run(None, config=AuthZConfig(connection=PDPConnection(fail_open=False), retrieval=RetrievalConfig()))
+    outcome, _ = _run(None, config=AuthZConfig(connection=PdpConnection(fail_open=False), retrieval=RetrievalConfig()))
     assert outcome.deny_all is True
 
 
 def test_ads_unreachable_fail_open():
-    outcome, _ = _run(None, config=AuthZConfig(connection=PDPConnection(fail_open=True), retrieval=RetrievalConfig()))
+    outcome, _ = _run(None, config=AuthZConfig(connection=PdpConnection(fail_open=True), retrieval=RetrievalConfig()))
     assert outcome.deny_all is False
     assert outcome.filter_kwargs is None
+
+
+class TestShadow:
+    """Shadow mode: the filter is computed and logged; the search runs unfiltered."""
+
+    @staticmethod
+    def _shadowed(bet, **config):
+        events = []
+
+        class Recorder(AuthZHook):
+            def on_decision(self, event):
+                events.append(event)
+
+        outcome, _ = _run(bet, config=AuthZConfig(hooks=[Recorder()], **config))
+        return outcome, events
+
+    def test_a_deny_all_searches_everything_and_is_logged(self):
+        outcome, (event,) = self._shadowed(BET_DENY_ALL, retrieval=RetrievalConfig(), mode="shadow")
+        assert (outcome.deny_all, outcome.filter_kwargs) == (False, None)
+        assert (event.decision, event.shadow) == ("deny_all", True)
+
+    def test_a_filter_is_logged_not_applied(self):
+        outcome, (event,) = self._shadowed(BET_DEPT_OR_PUBLIC, retrieval=RetrievalConfig(mode="shadow"))
+        assert outcome.filter_kwargs is None
+        assert (event.decision, event.shadow) == ("filtered", True)
+
+    def test_retrieval_can_be_enforced_while_the_rest_is_shadowed(self):
+        outcome, (event,) = self._shadowed(BET_DENY_ALL, retrieval=RetrievalConfig(mode="enforce"), mode="shadow")
+        assert outcome.deny_all is True
+        assert event.shadow is False

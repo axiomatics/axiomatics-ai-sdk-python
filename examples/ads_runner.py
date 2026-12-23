@@ -4,7 +4,7 @@ Helpers for starting and stopping ADS from example scripts.
     from ads_runner import start_ads, kill_ads
 
     ads_url = start_ads("domain_tool_visibility_only.yaml")
-    config = AuthZConfig(connection=PDPConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), ...)
+    config = AuthZConfig(connection=PdpConnection(base_url=ads_url), enforcement=standard_tool_enforcement(), ...)
     ...
     kill_ads()
 

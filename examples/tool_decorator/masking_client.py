@@ -30,7 +30,8 @@ import jwt
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -48,16 +49,8 @@ _BOB_JWT = jwt.encode({"username": "bob"}, "demo-secret", algorithm="HS256")  # 
 
 async def run_for_user(username: str, jwt_token: str, question: str) -> None:
     print(f"\n── {username} ──────────────────────────────────────────")
-    client = MultiServerMCPClient(
-        {
-            "patient-records-server": {
-                "transport": "streamable_http",
-                "url": _SERVER_URL,
-                "headers": {"Authorization": f"Bearer {jwt_token}"},
-            }
-        }
-    )
-    tools = await client.get_tools()
+    server = StreamableHttpTransport(_SERVER_URL, headers={"Authorization": f"Bearer {jwt_token}"})
+    tools = await MCPAdapter(server).list_tools()
     print(f"  tools: {[t.name for t in tools]}")
 
     kwargs: dict = {"model": _LLM_MODEL}

@@ -1,7 +1,7 @@
 # rag — authorization-filtered vector-store retrieval
 
 The rag path attaches to a LangChain vector store on the client side. Wrap the store once
-with `to_authorized_vectorstore(store, config)`. Every search then asks the PDP for the
+with `authorized_vectorstore(store, config)`. Every search then asks the PDP for the
 condition under which the current subject may read, and pushes the resulting metadata filter
 **down into the store** at query time. The only enforcement point on this path is retrieval
 (`RetrievalConfig`). Identity comes from an explicit `authz_context(user)` block or from the
@@ -33,14 +33,14 @@ Wrap the store once. Anywhere the store is searched is now authorization-filtere
 
 ```python
 from langchain.tools import tool
-from axiomatics_ai import AuthZConfig, PDPConnection, RetrievalConfig, to_authorized_vectorstore
+from axiomatics_ai import AuthZConfig, PdpConnection, RetrievalConfig, authorized_vectorstore
 
 config = AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080"),
+    connection=PdpConnection(base_url="http://localhost:8080"),
     retrieval=RetrievalConfig(),          # presence turns retrieval filtering on
 )
 
-vector_store = to_authorized_vectorstore(vector_store, config)
+vector_store = authorized_vectorstore(vector_store, config)
 
 @tool(parse_docstring=True)
 def search_documentation(query: str) -> str:
@@ -57,7 +57,7 @@ def search_documentation(query: str) -> str:
 #   agent.invoke({"messages": [...]}, context=user_ctx)
 ```
 
-`to_authorized_vectorstore` mutates and returns the same store instance, so existing
+`authorized_vectorstore` mutates and returns the same store instance, so existing
 references to the store are governed too.
 
 In a static (non-agent) pipeline there is no agent runtime to read identity from. Bind it per
@@ -65,9 +65,9 @@ request with `authz_context`. It is backed by a contextvar, so it is task-local 
 one shared store serves many concurrent users.
 
 ```python
-from axiomatics_ai import authz_context, to_authorized_vectorstore
+from axiomatics_ai import authz_context, authorized_vectorstore
 
-vector_store = to_authorized_vectorstore(vector_store, config)   # wrap once, shared
+vector_store = authorized_vectorstore(vector_store, config)   # wrap once, shared
 retriever = vector_store.as_retriever(search_kwargs={"k": 4})
 
 with authz_context(current_user):        # per request
@@ -96,7 +96,7 @@ context ─(ContextProvider)→ subject/action attributes
         ─(ir_to_vectorstore_filter)→ native filter → merged into the search call
 ```
 
-If the PDP is unreachable, behaviour follows `PDPConnection.fail_open` (default: fail closed,
+If the PDP is unreachable, behaviour follows `PdpConnection.fail_open` (default: fail closed,
 no documents).
 
 ## Identity
@@ -125,7 +125,7 @@ The path fails closed in three cases:
 - **A condition the SDK cannot translate.** Anything outside the supported subset below. The
   search returns no documents rather than dropping the condition.
 
-All four honour `PDPConnection.fail_open`. Set it to opt into an unfiltered pass-through
+All four honour `PdpConnection.fail_open`. Set it to opt into an unfiltered pass-through
 instead.
 
 ### What the translator supports
@@ -134,7 +134,7 @@ instead.
 |---|---|
 | `and`, `or` | the store's AND / OR |
 | `not` | the negated comparison (`==` → `!=`, `<` → `>=`, …), De Morgan over `and`/`or` |
-| `==`, `!=`, `<`, `<=`, `>`, `>=` against a constant, bare or via `anyOf` / `anyOfAny` | a metadata comparison; several constants under `==` become an OR of equals |
+| `==`, `!=`, `<`, `<=`, `>`, `>=` against a constant, bare or via `anyOf` / `anyOfAny` | a metadata comparison; several constants under `==` become one `in`, rendered as the store's IN where its translator declares one (Pinecone, Milvus, PGVector), else as an OR of equals (Chroma, Qdrant, OpenSearch, …) |
 | `size(x) == n` inside an `and` | dropped (a single-valued cardinality guard) |
 
 Anything else is untranslatable and fails closed: other functions (`stringStartsWith`, regular
@@ -160,7 +160,7 @@ general pattern is in [Ambient identity for RAG inside a tool](../identity.md#am
 
 ```python
 AuthZConfig(
-    connection=PDPConnection(base_url="http://localhost:8080", fail_open=False),  # PDP unreachable → fail closed
+    connection=PdpConnection(base_url="http://localhost:8080", fail_open=False),  # PDP unreachable → fail closed
     retrieval=RetrievalConfig(          # presence enables retrieval filtering (None → off)
         action_name="retrieval",        # action name sent on the reverse query
         attribute_map=None,             # optional {PDP attribute name: metadata key} overrides
@@ -169,7 +169,7 @@ AuthZConfig(
 )
 ```
 
-- `retrieval` must be set. `to_authorized_vectorstore` raises `ValueError` without it, rather
+- `retrieval` must be set. `authorized_vectorstore` raises `ValueError` without it, rather
   than return a store that looks authorized but searches unfiltered.
 - Every public method with `search` in its name is filtered — `similarity_search`, the
   `*_by_vector` variants, `max_marginal_relevance_search*`, `search`, and store-specific ones
@@ -178,7 +178,7 @@ AuthZConfig(
   `resource.` prefix stripped, so `resource.department` lines up with a `department` metadata
   key. Use `retrieval.attribute_map` when a name differs.
 - The reverse query goes to `PdpEndpoints.partial_evaluation` regardless of
-  `PDPConnection.protocol`. The display-only rendering below goes to
+  `PdpConnection.protocol`. The display-only rendering below goes to
   `PdpEndpoints.partial_evaluation_text`.
 
 Full field reference: [Configuration](../configuration.md#authzconfig-field-reference).
@@ -203,7 +203,7 @@ The same reverse query is also available in a human-readable form. Two entry poi
 
 - `Authorizer.partial_evaluation_text(action=..., context=...)` — resolves the subject through
   your context provider, like `Authorizer.partial_evaluation`.
-- `PdpClient.get_simplified_constraints(provided_attributes=...)` — takes the same
+- `PdpClient.partial_evaluation_text(provided_attributes=...)` — takes the same
   `provided_attributes` as the Boolean Expression Tree reverse query.
 
 Both call Axiomatics ADS's `/authorization/simplified-constraints` and return ADS's own
@@ -215,9 +215,43 @@ It is **display-only** and must never drive enforcement. It returns `None` (or a
 on failure rather than raising, so a missing rendering means "nothing to display", never
 "permit everything".
 
+## Stores queried without LangChain
+
+When you query the store yourself, render the same filter with one of the functions in
+`axiomatics_ai.rag`. They have no LangChain dependency of their own:
+
+| Function | Renders | Pass it as |
+|---|---|---|
+| `ir_to_sql(tree, placeholder="%s", column="{key}")` | a SQL condition and its parameters (values are always parameters) | the `WHERE` of your query (PostgreSQL / pgvector, SQLite, …) |
+| `ir_to_bedrock_kb(tree)` | an Amazon Bedrock Knowledge Bases `RetrievalFilter` | `retrievalConfiguration.vectorSearchConfiguration.filter` |
+| `ir_to_azure_search(tree)` | an Azure AI Search OData expression | `SearchClient.search(..., filter=...)` |
+
+Get the tree from a reverse query and fail closed on what it can't express, as
+`authorized_vectorstore` does:
+
+```python
+from axiomatics_ai.rag import caq_to_ir, ir_to_sql
+
+bet = authorizer.partial_evaluation(action="retrieval", context=ctx)
+result = caq_to_ir(bet) if bet is not None else None
+if result is None or result.untranslatable or result.deny_all:
+    return []                                   # no trustworthy filter: no documents
+where, params = ir_to_sql(result.tree) if result.tree else ("TRUE", [])
+rows = db.execute(f"SELECT id, chunk FROM docs WHERE {where} ORDER BY embedding <-> %s LIMIT 5",
+                  [*params, query_vector])
+```
+
+A document without the compared key never matches, `!=` included. SQL gets that from `NULL`,
+and Azure AI Search from an added `ne null`. Bedrock has no test for a key's presence, so
+`ir_to_bedrock_kb` raises `UnsupportedVectorStoreError` on a `!=` rather than let documents
+without the key through. `ir_to_sql` and `ir_to_azure_search` also raise it on a key that isn't
+a plain field name, since keys become query text.
+With a JSONB column (`column="metadata->>'{key}'"`) values compare as text, so an ordered
+comparison needs a typed column or a cast in the template.
+
 ## Supported stores
 
-Any vector store LangChain can build a query translator for. `to_authorized_vectorstore`
+Any vector store LangChain can build a query translator for. `authorized_vectorstore`
 resolves the translator via LangChain and falls back to importing the store's own
 `query_constructors` translator directly, so store / `langchain-community` version skew does
 not silently disable filtering. `InMemoryVectorStore` is supported via a metadata predicate.

@@ -31,8 +31,11 @@ from typing import Any
 from collections.abc import Callable
 
 from axiomatics_ai._extras import requires_extra
+from axiomatics_ai.rag.caq_to_ir import expand_in
 
 logger = logging.getLogger(__name__)
+
+_FEATURE = "Retrieval filtering"   # named in the missing-extra error
 
 # Neutral op → LangChain Comparator enum member name.
 _CMP_TO_COMPARATOR = {
@@ -58,7 +61,7 @@ class UnsupportedVectorStoreError(Exception):
 
 def _to_langchain_ir(node: dict):
     """Our neutral IR → ``langchain_core.structured_query`` Comparison/Operation."""
-    with requires_extra("rag", "Retrieval filtering"):
+    with requires_extra("rag", _FEATURE):
         from langchain_core.structured_query import (
             Comparator,
             Comparison,
@@ -150,11 +153,26 @@ def _get_translator(vectorstore: Any):
     return translator_cls()
 
 
+def _accepts_in(translator: Any) -> bool:
+    """Whether a translator declares IN (Pinecone, Milvus, PGVector do; Chroma, Qdrant don't).
+
+    One that declares nothing (``allowed_comparators`` None) gets the OR of equals every store
+    renders, rather than an IN it may get wrong.
+    """
+    with requires_extra("rag", _FEATURE):
+        from langchain_core.structured_query import Comparator
+
+    allowed = getattr(translator, "allowed_comparators", None)
+    return allowed is not None and Comparator.IN in allowed
+
+
 def _render_dict_filter_kwargs(tree: dict, vectorstore: Any) -> dict:
-    with requires_extra("rag", "Retrieval filtering"):
+    with requires_extra("rag", _FEATURE):
         from langchain_core.structured_query import StructuredQuery
 
     translator = _get_translator(vectorstore)
+    if not _accepts_in(translator):
+        tree = expand_in(tree)
     structured = StructuredQuery(query="", filter=_to_langchain_ir(tree))
     try:
         _query, kwargs = translator.visit_structured_query(structured)

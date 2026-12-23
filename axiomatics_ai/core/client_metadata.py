@@ -109,6 +109,11 @@ class ClientIdMetadata:
                 return {}
         try:
             document = _fetch_within(url, self.timeout)
+        except _FetchSlotsBusy as exc:
+            # Other fetches were in progress: this one wasn't tried, so it isn't a failure of
+            # the document's server and isn't remembered as one.
+            logger.warning("Client metadata document %s not fetched: %s", url, exc)
+            return {}
         except Exception as exc:  # noqa: BLE001
             # Whatever the server sends, the request goes on without the document's fields.
             logger.warning("Client metadata document %s not used: %s", url, exc)
@@ -136,10 +141,14 @@ def _cimd_host(client_id: Any) -> str | None:
     return parts.hostname.lower()
 
 
+class _FetchSlotsBusy(TimeoutError):
+    """Every fetch slot is taken: the document was not requested."""
+
+
 def _fetch_within(url: str, timeout: float) -> dict:
     """``_fetch_document`` with a hard wall-clock limit: it runs in a daemon thread, abandoned on timeout."""
     if not _FETCH_SLOTS.acquire(blocking=False):
-        raise TimeoutError("too many client metadata fetches in progress")
+        raise _FetchSlotsBusy("too many client metadata fetches in progress")
     outcome: dict[str, Any] = {}
 
     def run() -> None:
@@ -178,7 +187,7 @@ def _fetch_document(url: str, timeout: float) -> dict:
     for address in addresses:
         if not _is_public(ipaddress.ip_address(address)):
             raise ValueError(f"{host} resolves to non-public address {address}")
-    address = sorted(addresses)[0]
+    address = min(addresses)
     target = f"https://{f'[{address}]' if ':' in address else address}:{port}{parts.path}"
     if parts.query:
         target += f"?{parts.query}"

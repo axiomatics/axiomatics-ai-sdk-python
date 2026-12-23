@@ -56,7 +56,7 @@ import httpx
 
 from axiomatics_ai.a2a import _wire
 from axiomatics_ai.a2a._enforce import A2AAuthorizationError, authorize_invocation
-from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider
+from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, require_config
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +68,7 @@ class A2AClientAuthZ(httpx.Auth):
     binding are checked; other requests pass through. On a Deny the request is not sent.
 
     Args:
-        config (AuthZConfig, optional): The PDP connection, the A2A_INVOCATION action name,
+        config (AuthZConfig): The PDP connection, the A2A_INVOCATION action name,
             fail_open and cache settings.
         context (Any, optional): A static runtime context for the provider's ``get_subject`` /
             ``get_environment`` (default keys: ``username``, ``user_id``, ``tenant_id``,
@@ -87,14 +87,14 @@ class A2AClientAuthZ(httpx.Auth):
 
     def __init__(
         self,
-        config: AuthZConfig | None = None,
+        config: AuthZConfig,
         *,
         context: Any | None = None,
         context_source: Callable[[], Any] | None = None,
         agent_name: str | None = None,
         include_message_text: bool = False,
     ) -> None:
-        self.config = config or AuthZConfig()
+        self.config = require_config(config, "A2AClientAuthZ")
         self._provider = self.config.context_provider or DefaultClientContextProvider()
         self._context = context if context is not None else {}
         self._context_source = context_source

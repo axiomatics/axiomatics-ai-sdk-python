@@ -1,7 +1,7 @@
 """
 FastMCP server demonstrating ADS-driven post-processing with @protected_tool.
 
-The tool always executes. The post_processor (strategy) is called after every
+The tool always executes. The strategy (strategy) is called after every
 execution and is responsible for the ADS decision and any transformation:
 
   ColumnMaskStrategy   → Permit: full result returned; Deny: named fields masked
@@ -42,13 +42,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from axiomatics_ai import ColumnMaskStrategy
 from axiomatics_ai.core.config import AuthZConfig
 from axiomatics_ai.core.post_invocation import PostInvocationContext
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 from axiomatics_ai.tool_decorator import (
     configure_authz_decorator,
     protected_tool,
 )
 
-configure_authz_decorator(config=AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()))
+configure_authz_decorator(config=AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement()))
 
 mcp = FastMCP("patient-records-server")
 
@@ -98,7 +98,7 @@ _CLINICAL_NOTES = [
 
 
 @mcp.tool()
-@protected_tool(post_processor=ColumnMaskStrategy("dob", "email", "phone"))
+@protected_tool(strategy=ColumnMaskStrategy("dob", "email", "phone"))
 def get_patient_records(patient_id: str) -> list[dict]:
     """Return patient records. PII fields are masked for users without full access."""
     return [r for r in _PATIENT_RECORDS if r["id"] == patient_id] or _PATIENT_RECORDS
@@ -143,7 +143,7 @@ class EmailRedactionStrategy:
 
 
 @mcp.tool()
-@protected_tool(post_processor=EmailRedactionStrategy())
+@protected_tool(strategy=EmailRedactionStrategy())
 def get_clinical_notes(note_id: str) -> list[dict]:
     """Return clinical notes. Email addresses in free text are redacted for users without full access."""
     return [r for r in _CLINICAL_NOTES if r["id"] == note_id] or _CLINICAL_NOTES

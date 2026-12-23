@@ -1,11 +1,11 @@
 """
-Example: server-side authorization via the ``to_authorized_fastmcp_server`` wrapper.
+Example: server-side authorization via the ``authorized_fastmcp_server`` wrapper.
 
 Same enforcement as ``authz_server.py`` (tools/list filtering + tools/call authz + record
 filtering, identity from the ``Authorization: Bearer`` JWT), but attached with the one-call
 convenience wrapper instead of ``mcp.add_middleware(FastMCPAuthZMiddleware(...))``:
 
-    mcp = to_authorized_fastmcp_server(FastMCP("my-server"), config)
+    mcp = authorized_fastmcp_server(FastMCP("my-server"), config)
 
 Identity extraction comes from ``config.context_provider`` (default: decode the JWT). Use the
 raw ``FastMCPAuthZMiddleware`` if you need a per-call provider override.
@@ -14,7 +14,7 @@ Prerequisites:
   - ADS running at http://localhost:8080 with a matching domain loaded
   - fastmcp and PyJWT installed: uv sync --extra fastmcp
 
-Run:  uv run python examples/fastmcp/to_authorized_server.py
+Run:  uv run python examples/fastmcp/authorized_server.py
 """
 from __future__ import annotations
 
@@ -27,8 +27,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from fastmcp import FastMCP
 
 from axiomatics_ai.core.config import AuthZConfig
-from axiomatics_ai.fastmcp import to_authorized_fastmcp_server
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai.fastmcp import authorized_fastmcp_server
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 mcp = FastMCP("axio-fastmcp-wrapper-example")
 
@@ -46,10 +46,10 @@ def send_email(to: str, subject: str, body: str) -> str:
 
 
 # One-call integration — attaches FastMCPAuthZMiddleware and returns the server.
-mcp = to_authorized_fastmcp_server(
+mcp = authorized_fastmcp_server(
     mcp,
     AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement=standard_tool_enforcement(),
     ),
 )

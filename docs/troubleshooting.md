@@ -80,7 +80,7 @@ does not. Use `protocol="xacml"` for list-valued attributes, including
 ## `PdpRequestError: ... HTTP 404`
 
 The endpoint path is wrong for your PDP. Defaults are ADS paths; set
-`PDPConnection(endpoints=PdpEndpoints(...))` ([Configuration](configuration.md#endpoints)). Over
+`PdpConnection(endpoints=PdpEndpoints(...))` ([Configuration](configuration.md#endpoints)). Over
 AuthZEN on ADS, `authzen.enabled: true` must be set in the deployment file. A 404 on
 `partial_evaluation` means the PDP does not support partial evaluation at all.
 

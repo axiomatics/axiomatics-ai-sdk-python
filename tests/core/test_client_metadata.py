@@ -65,7 +65,8 @@ def test_host_only_by_default_without_network(network):
     assert ClientIdMetadata().attributes(CLIENT) == {"client_host": "app.example.com"}
     assert ClientIdMetadata().attributes("my-client") == {}
     assert ClientIdMetadata(host_attribute=None).attributes(CLIENT) == {}
-    assert network.lookups == 0 and network.requests == []
+    assert network.lookups == 0
+    assert network.requests == []
 
 
 def test_fetch_maps_fields_and_caches(network):
@@ -124,6 +125,19 @@ def test_a_slow_server_never_holds_the_request_past_the_timeout(network, monkeyp
     assert time.monotonic() - started < 1
 
 
+def test_busy_fetch_slots_are_not_remembered_as_a_failed_document(network, monkeypatch):
+    # With every slot taken the document isn't requested; once a slot frees up it is fetched.
+    import threading
+
+    monkeypatch.setattr(client_metadata, "_FETCH_SLOTS", threading.BoundedSemaphore(1))
+    client_metadata._FETCH_SLOTS.acquire()
+    metadata = ClientIdMetadata(fetch=True)
+    assert "client_name" not in metadata.attributes(CLIENT)
+    assert network.requests == []
+    client_metadata._FETCH_SLOTS.release()
+    assert metadata.attributes(CLIENT)["client_name"] == "Example App"
+
+
 def test_allowed_hosts(network):
     assert ClientIdMetadata(fetch=True, allowed_hosts=("*.example.com",)).attributes(CLIENT)["client_name"] == "Example App"
     assert "client_name" not in ClientIdMetadata(fetch=True, allowed_hosts=("other.com",)).attributes(CLIENT)
@@ -142,7 +156,8 @@ class TestProvider:
         preview = AgentIdentityContextProvider(claims_from=lambda ctx: ctx, client_metadata=metadata).preview(
             {"sub": "alice", "client_id": CLIENT},
         )
-        assert "client_jwks" not in preview.subject and "client_jwks" in preview.dropped
+        assert "client_jwks" not in preview.subject
+        assert "client_jwks" in preview.dropped
 
     def test_opaque_client_id_unchanged_and_for_audience_keeps_it(self):
         metadata = ClientIdMetadata()

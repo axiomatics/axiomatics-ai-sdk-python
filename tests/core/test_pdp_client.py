@@ -91,9 +91,9 @@ class TestCheckPermissionBatch:
         return client.check_permission_batch(
             subject=_SUBJECT,
             action={"name": "tool_visibility"},
-            resource_names=_TOOL_NAMES,
+            resources=_TOOL_NAMES,
             environment=_ENV,
-            resource_attr_id="tool_name",
+            resource_name_attribute="tool_name",
             fail_open=fail_open,
         )
 
@@ -167,11 +167,11 @@ class TestBatchMissingSubjectIdentity:
         monkeypatch.setattr(PdpClient, "_authorize", _must_not_call)
         c = _client()
         assert c.check_permission_batch(
-            subject=subject, action=_ACTION, resource_names=_TOOL_NAMES, environment=_ENV,
-            resource_attr_id="tool_name", fail_open=False) == set()
+            subject=subject, action=_ACTION, resources=_TOOL_NAMES, environment=_ENV,
+            resource_name_attribute="tool_name", fail_open=False) == set()
         assert c.check_permission_batch(
-            subject=subject, action=_ACTION, resource_names=_TOOL_NAMES, environment=_ENV,
-            resource_attr_id="tool_name", fail_open=True) == set(_TOOL_NAMES)
+            subject=subject, action=_ACTION, resources=_TOOL_NAMES, environment=_ENV,
+            resource_name_attribute="tool_name", fail_open=True) == set(_TOOL_NAMES)
 
 
 # ── AuthZEN protocol ───────────────────────────────────────────────────────────
@@ -194,6 +194,11 @@ class TestProtocolValidation:
     def test_unknown_protocol_rejected(self):
         with pytest.raises(ValueError):
             PdpClient(base_url="http://ads-stub", protocol="rego")
+
+    @pytest.mark.parametrize("url", ["https://user:pass@pdp.internal", "https://token@pdp.internal:8443/ads"])
+    def test_credentials_in_base_url_rejected(self, url):
+        with pytest.raises(ValueError, match="credentials"):
+            PdpClient(base_url=url)
 
 
 class TestAuthZenDecisionNormalization:
@@ -251,8 +256,8 @@ class TestAuthZenCheckPermissionBatch:
     def _call(self, monkeypatch, response, *, fail_open=False):
         monkeypatch.setattr(PdpClient, "_authorize", lambda self, req, *, endpoint=None: response)
         return _authzen_client().check_permission_batch(
-            subject=_SUBJECT, action={"name": "tool_visibility"}, resource_names=_TOOL_NAMES,
-            environment=_ENV, resource_attr_id="tool_name", fail_open=fail_open,
+            subject=_SUBJECT, action={"name": "tool_visibility"}, resources=_TOOL_NAMES,
+            environment=_ENV, resource_name_attribute="tool_name", fail_open=fail_open,
         )
 
     def test_correlates_by_order(self, monkeypatch):
@@ -326,9 +331,9 @@ class TestAuthorizeHttpHandling:
 
 
 class TestGetSimplifiedConstraints:
-    """get_simplified_constraints returns ADS's human-readable rendering of the constraint.
+    """partial_evaluation_text returns ADS's human-readable rendering of the constraint.
 
-    Display-only: same providedAttributes serialization as get_constraints, but returns a
+    Display-only: same providedAttributes serialization as partial_evaluation, but returns a
     string (empty string or None on failure) and must never raise for a transient error.
     """
 
@@ -348,11 +353,11 @@ class TestGetSimplifiedConstraints:
             return {"response": 'resource.department in ("finance") AND resource.level <= 3'}
 
         monkeypatch.setattr(PdpClient, "_authorize", fake)
-        result = _client().get_simplified_constraints(provided_attributes=self._PROVIDED)
+        result = _client().partial_evaluation_text(provided_attributes=self._PROVIDED)
 
         assert result == 'resource.department in ("finance") AND resource.level <= 3'
         assert captured["endpoint"] == "/authorization/simplified-constraints"
-        # Same providedAttributes serialization as get_constraints.
+        # Same providedAttributes serialization as partial_evaluation.
         assert captured["body"]["providedAttributes"] == [
             {"attribute": "username", "values": ["alice"]},
             {"attribute": "department", "values": ["finance"]},
@@ -364,18 +369,18 @@ class TestGetSimplifiedConstraints:
         # Cross-version safety net: an ADS that returns a plain string (text/plain).
         monkeypatch.setattr(PdpClient, "_authorize",
                             lambda self, body, *, endpoint=None: "level <= 3")
-        assert _client().get_simplified_constraints(provided_attributes=self._PROVIDED) == "level <= 3"
+        assert _client().partial_evaluation_text(provided_attributes=self._PROVIDED) == "level <= 3"
 
     def test_missing_response_key_returns_empty_string(self, monkeypatch):
         monkeypatch.setattr(PdpClient, "_authorize",
                             lambda self, body, *, endpoint=None: {})
-        assert _client().get_simplified_constraints(provided_attributes=self._PROVIDED) == ""
+        assert _client().partial_evaluation_text(provided_attributes=self._PROVIDED) == ""
 
     def test_ads_unreachable_returns_none(self, monkeypatch):
         # Transient failure → None, never an exception: display must not break enforcement.
         monkeypatch.setattr(PdpClient, "_authorize",
                             lambda self, body, *, endpoint=None: None)
-        assert _client().get_simplified_constraints(provided_attributes=self._PROVIDED) is None
+        assert _client().partial_evaluation_text(provided_attributes=self._PROVIDED) is None
 
     def test_end_to_end_through_real_authorize(self, monkeypatch):
         """Through the real _authorize: posts to the right endpoint and parses the envelope."""
@@ -398,7 +403,7 @@ class TestGetSimplifiedConstraints:
             return _Resp()
 
         patch_pdp_http(monkeypatch, "post", fake_post)
-        result = _client().get_simplified_constraints(provided_attributes=self._PROVIDED)
+        result = _client().partial_evaluation_text(provided_attributes=self._PROVIDED)
 
         assert result == "resource.level <= 3"
         assert captured["url"] == "http://ads-stub/authorization/simplified-constraints"
@@ -438,7 +443,7 @@ class TestAuthZenRequestShape:
         cap = self._capture(monkeypatch)
         _authzen_client().check_permission_batch(
             subject={"username": "bob"}, action={"name": "tool_visibility"},
-            resource_names=["a", "b"], environment={}, resource_attr_id="tool_name",
+            resources=["a", "b"], environment={}, resource_name_attribute="tool_name",
         )
         assert cap["endpoint"] == "/access/v1/evaluations"
         req = cap["req"]
@@ -560,7 +565,7 @@ class TestEndpointsAndFailOpenDefaults:
         )
         client.check_permission(subject=_SUBJECT, action=_ACTION, resource=_RESOURCE, environment=_ENV)
         client.check_permission_batch(
-            subject=_SUBJECT, action=_ACTION, resource_names=["a"], environment=_ENV, resource_attr_id="tool_name",
+            subject=_SUBJECT, action=_ACTION, resources=["a"], environment=_ENV, resource_name_attribute="tool_name",
         )
         assert seen == ["http://pdp/v1/eval", "http://pdp/v1/evals"]
 
@@ -571,8 +576,8 @@ class TestEndpointsAndFailOpenDefaults:
             base_url="http://pdp",
             endpoints=PdpEndpoints(partial_evaluation="/pe", partial_evaluation_text="/pe/text"),
         )
-        client.get_constraints(provided_attributes=[])
-        client.get_simplified_constraints(provided_attributes=[])
+        client.partial_evaluation(provided_attributes=[])
+        client.partial_evaluation_text(provided_attributes=[])
         assert seen == ["http://pdp/pe", "http://pdp/pe/text"]
 
     def test_custom_health_endpoint_is_used(self, monkeypatch):
@@ -586,10 +591,10 @@ class TestEndpointsAndFailOpenDefaults:
         assert seen == ["http://pdp/healthz"]
 
     def test_config_endpoints_reach_the_client(self):
-        from axiomatics_ai.core.config import AuthZConfig, PDPConnection
+        from axiomatics_ai.core.config import AuthZConfig, PdpConnection
         from axiomatics_ai.core.pdp import PdpEndpoints
         client = AuthZConfig(
-            connection=PDPConnection(base_url="http://pdp", endpoints=PdpEndpoints(decision="/x")),
+            connection=PdpConnection(base_url="http://pdp", endpoints=PdpEndpoints(decision="/x")),
         ).build_pdp_client()
         assert client.endpoints.decision == "/x"
 
@@ -612,10 +617,10 @@ class TestEndpointsAndFailOpenDefaults:
         monkeypatch.setattr(PdpClient, "_authorize", lambda self, req, **kw: None)
         names = ["a", "b"]
         assert PdpClient(base_url="http://pdp", fail_open=True).check_permission_batch(
-            subject=_SUBJECT, action=_ACTION, resource_names=names, environment=_ENV, resource_attr_id="tool_name",
+            subject=_SUBJECT, action=_ACTION, resources=names, environment=_ENV, resource_name_attribute="tool_name",
         ) == set(names)
         assert PdpClient(base_url="http://pdp").check_permission_batch(
-            subject=_SUBJECT, action=_ACTION, resource_names=names, environment=_ENV, resource_attr_id="tool_name",
+            subject=_SUBJECT, action=_ACTION, resources=names, environment=_ENV, resource_name_attribute="tool_name",
         ) == set()
 
 
@@ -626,8 +631,8 @@ class TestAuthzenBatchResourceIds:
 
     def test_batch_entries_have_distinct_ids_equal_to_the_resource_name(self):
         req = authzen.build_batch_request(
-            subject=_SUBJECT, action=_ACTION, resource_attr_id="tool_name",
-            resource_names=_TOOL_NAMES, environment={},
+            subject=_SUBJECT, action=_ACTION, resource_name_attribute="tool_name",
+            resources=_TOOL_NAMES, environment={},
         )
         ids = [e["resource"]["id"] for e in req["evaluations"]]
         assert ids == _TOOL_NAMES
@@ -691,7 +696,8 @@ class TestTransport:
         monkeypatch.setattr(httpx.Client, "__init__", init)
         _capturing_transport(monkeypatch)
         self._check(PdpClient("http://pdp", verify="/etc/ca.pem", cert=("/c.pem", "/k.pem")))
-        assert seen["verify"] == "/etc/ca.pem" and seen["cert"] == ("/c.pem", "/k.pem")
+        assert seen["verify"] == "/etc/ca.pem"
+        assert seen["cert"] == ("/c.pem", "/k.pem")
 
     def test_one_pooled_client_serves_every_call(self, monkeypatch):
         _capturing_transport(monkeypatch)
@@ -707,7 +713,8 @@ class TestTransport:
             lambda request: sent.append(request) or httpx.Response(200, json=_single_response("Permit")),
         ))
         client = PdpClient("http://pdp", http_client=injected)
-        assert self._check(client) is True and len(sent) == 1
+        assert self._check(client) is True
+        assert len(sent) == 1
         client.close()
         assert not injected.is_closed
         injected.close()
@@ -720,22 +727,24 @@ class TestTransport:
         assert built.is_closed
 
     def test_injected_client_and_settings_are_exclusive(self):
+        http_client = httpx.Client()
         with pytest.raises(ValueError, match="either http_client"):
-            PdpClient("http://pdp", http_client=httpx.Client(), headers={"X": "1"})
+            PdpClient("http://pdp", http_client=http_client, headers={"X": "1"})
 
     def test_connection_settings_flow_from_the_config(self, monkeypatch):
-        from axiomatics_ai import AuthZConfig, PDPConnection
+        from axiomatics_ai import AuthZConfig, PdpConnection
 
         sent = _capturing_transport(monkeypatch)
-        config = AuthZConfig(connection=PDPConnection(base_url="http://pdp", headers={"X-Api-Key": "k2"}))
+        config = AuthZConfig(connection=PdpConnection(base_url="http://pdp", headers={"X-Api-Key": "k2"}))
         self._check(config.build_pdp_client())
         assert sent[0].headers["x-api-key"] == "k2"
 
     def test_credentials_are_not_in_the_repr(self):
-        from axiomatics_ai import PDPConnection
+        from axiomatics_ai import PdpConnection
 
-        text = repr(PDPConnection(headers={"X-Api-Key": "topsecret"}, auth=("u", "hunter2")))
-        assert "topsecret" not in text and "hunter2" not in text
+        text = repr(PdpConnection(headers={"X-Api-Key": "topsecret"}, auth=("u", "hunter2")))
+        assert "topsecret" not in text
+        assert "hunter2" not in text
 
     def test_debug_logs_carry_no_request_or_response_body(self, monkeypatch, caplog):
         import logging
@@ -748,7 +757,8 @@ class TestTransport:
             )
         text = " ".join(r.getMessage() for r in caplog.records)
         assert "http://pdp" in text
-        assert "alice@corp.example" not in text and "Permit" not in text
+        assert "alice@corp.example" not in text
+        assert "Permit" not in text
 
 
 class TestEmptySubject:
@@ -783,9 +793,10 @@ class TestBatchAnswered:
         ]}
         patch_pdp_http(monkeypatch, "post", lambda url, **kw: httpx.Response(200, json=body, request=httpx.Request("POST", url)))
         permitted = _client().check_permission_batch(
-            subject=ALICE, action={}, resource_names=["a", "b"], environment={}, resource_attr_id="tool_name",
+            subject=ALICE, action={}, resources=["a", "b"], environment={}, resource_name_attribute="tool_name",
         )
-        assert permitted == {"a"} and permitted.answered is True
+        assert permitted == {"a"}
+        assert permitted.answered is True
 
     def test_not_answered_when_the_pdp_is_unreachable(self, monkeypatch):
         def boom(url, **kw):
@@ -793,9 +804,10 @@ class TestBatchAnswered:
 
         patch_pdp_http(monkeypatch, "post", boom)
         permitted = PdpClient("http://pdp", fail_open=True).check_permission_batch(
-            subject=ALICE, action={}, resource_names=["a"], environment={}, resource_attr_id="tool_name",
+            subject=ALICE, action={}, resources=["a"], environment={}, resource_name_attribute="tool_name",
         )
-        assert permitted == {"a"} and permitted.answered is False
+        assert permitted == {"a"}
+        assert permitted.answered is False
 
 
 class TestAuthorizeRedirectsAndNonJson:
@@ -856,7 +868,7 @@ class TestAuthorizeRedirectsAndNonJson:
     def test_a_json_string_body_is_json(self, monkeypatch):
         """A CAQ answer can be a bare JSON string; it is not refused as a non-JSON body."""
         client = self._client(monkeypatch, self._Resp(200, text='"level <= 3"'))
-        assert client.get_simplified_constraints(
+        assert client.partial_evaluation_text(
             provided_attributes=[{"attribute": "username", "values": ["a"]}],
         ) == "level <= 3"
 

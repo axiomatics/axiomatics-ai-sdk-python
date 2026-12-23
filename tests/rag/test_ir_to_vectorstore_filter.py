@@ -91,17 +91,48 @@ def test_dialect_renders_under_expected_kwarg(module, expected_key):
     assert "engineering" in str(kwargs[expected_key])
 
 
-def test_membership_or_of_equals_renders_on_chroma():
-    # caq_to_ir lowers membership to OR-of-equals so it works even on stores (Chroma)
-    # whose translator rejects the IN comparator.
+_MEMBERSHIP = {"cmp": "in", "key": "region", "value": ["eu", "us"]}
+
+
+def _render_with(monkeypatch, module: str, translator_cls: str, tree: dict) -> dict:
+    """Render through ir_to_filter_kwargs with the store's translator resolved to ``translator_cls``."""
+    import axiomatics_ai.rag.ir_to_vectorstore_filter as renderer
+
+    mod = importlib.import_module(f"langchain_community.query_constructors.{module}")
+    monkeypatch.setattr(renderer, "_get_translator", lambda vs: getattr(mod, translator_cls)())
+    return ir_to_filter_kwargs(tree, object())
+
+
+def test_membership_renders_as_in_where_the_translator_has_it(monkeypatch):
+    assert _render_with(monkeypatch, "pinecone", "PineconeTranslator", _MEMBERSHIP)["filter"] == {
+        "region": {"$in": ["eu", "us"]},
+    }
+
+
+def test_membership_renders_as_or_of_equals_where_it_does_not(monkeypatch):
+    # Chroma's translator rejects IN.
+    assert _render_with(monkeypatch, "chroma", "ChromaTranslator", _MEMBERSHIP)["filter"] == {
+        "$or": [{"region": {"$eq": "eu"}}, {"region": {"$eq": "us"}}],
+    }
+
+
+def test_a_translator_that_declares_no_comparators_gets_or_of_equals(monkeypatch):
     from langchain_community.query_constructors.chroma import ChromaTranslator
 
-    tree = {"or": [{"cmp": "eq", "key": "region", "value": "eu"},
-                   {"cmp": "eq", "key": "region", "value": "us"}]}
-    _query, kwargs = ChromaTranslator().visit_structured_query(
-        StructuredQuery(query="", filter=_to_langchain_ir(tree))
-    )
-    assert kwargs["filter"] == {"$or": [{"region": {"$eq": "eu"}}, {"region": {"$eq": "us"}}]}
+    class _Undeclared(ChromaTranslator):
+        allowed_comparators = None
+
+    import axiomatics_ai.rag.ir_to_vectorstore_filter as renderer
+
+    monkeypatch.setattr(renderer, "_get_translator", lambda vs: _Undeclared())
+    assert "$or" in ir_to_filter_kwargs(_MEMBERSHIP, object())["filter"]
+
+
+def test_inmemory_predicate_handles_membership():
+    predicate = ir_to_filter_kwargs(_MEMBERSHIP, InMemoryVectorStore(embedding=FakeEmbeddings(size=4)))["filter"]
+    assert predicate(Document("x", metadata={"region": "eu"}))
+    assert not predicate(Document("x", metadata={"region": "apac"}))
+    assert not predicate(Document("x", metadata={}))
 
 
 # ── in-memory predicate ────────────────────────────────────────────────────────
@@ -154,5 +185,6 @@ def test_unsupported_store_raises():
     class WeirdStore:
         pass
 
+    store = WeirdStore()
     with pytest.raises(UnsupportedVectorStoreError):
-        ir_to_filter_kwargs(_TREE, WeirdStore())
+        ir_to_filter_kwargs(_TREE, store)

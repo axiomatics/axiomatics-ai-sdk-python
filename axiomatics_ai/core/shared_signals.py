@@ -177,8 +177,10 @@ class SsfReceiver:
                     leeway=_LEEWAY_SECONDS, options={"require": ["iss", "aud", "iat", "jti", "events"]},
                 )
                 break
-            except jwt.InvalidSignatureError:
-                continue   # a token without kid is tried against each key
+            except (jwt.InvalidSignatureError, jwt.InvalidKeyError, TypeError, ValueError):
+                # A token without kid is tried against each key; a key of another type (an EC
+                # key for an RS256 token) can't verify it and is skipped, not a server error.
+                continue
             except jwt.InvalidIssuerError as exc:
                 raise SignalRejected("invalid_issuer", "issuer not accepted") from exc
             except jwt.InvalidAudienceError as exc:

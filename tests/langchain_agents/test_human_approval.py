@@ -16,7 +16,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 import axiomatics_ai.core.enforcement as enforcement_module
-from axiomatics_ai import AuthZConfig, LangChainAgentAuthZMiddleware, PDPConnection, standard_tool_enforcement
+from axiomatics_ai import AuthZConfig, LangChainAgentAuthZMiddleware, PdpConnection, standard_tool_enforcement
 from axiomatics_ai.core.pdp import ApprovalConfig, ApprovalDecision, ObligationsAndAdviceConfig
 from tests.approval_fakes import ApprovalPdp, DecisionRecorder
 
@@ -40,7 +40,7 @@ def _agent(approver=None, recorder=None, cache_ttl_seconds=300.0):
         AIMessage(content="done"),
     ])
     config = AuthZConfig(
-        connection=PDPConnection(cache_ttl_seconds=cache_ttl_seconds),
+        connection=PdpConnection(cache_ttl_seconds=cache_ttl_seconds),
         enforcement=standard_tool_enforcement(visibility=False, post_invocation=False),
         obligations_and_advice=ObligationsAndAdviceConfig(approval=ApprovalConfig(approver=approver)),
         hooks=[recorder] if recorder else [],
@@ -68,7 +68,8 @@ def test_pauses_with_the_approval_request(pdp):
     result = agent.invoke({"messages": [("user", "pay INV-43")]}, THREAD, context=ALICE)
     (pause,) = result["__interrupt__"]
     assert pause.value["type"] == "axiomatics.approval_request"
-    assert pause.value["tool_name"] == "pay_invoice" and pause.value["args"] == {"invoice_id": "INV-43"}
+    assert pause.value["tool_name"] == "pay_invoice"
+    assert pause.value["args"] == {"invoice_id": "INV-43"}
     assert ran == []
 
 

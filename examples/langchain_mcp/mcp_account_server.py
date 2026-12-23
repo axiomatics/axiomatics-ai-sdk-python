@@ -4,7 +4,7 @@ Account MCP server for the multi_server_tool_filtering_langgraph.py example.
 Run directly for manual testing:
     uv run python examples/langchain_mcp/mcp_account_server.py
 """
-from mcp.server.fastmcp import FastMCP
+from fastmcp import FastMCP
 
 mcp = FastMCP("axio-mcp-account-example")
 

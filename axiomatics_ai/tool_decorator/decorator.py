@@ -1,12 +1,12 @@
 """Per-tool authorization and post-invocation via function decorators.
 
-The tool **always executes**. If a ``post_processor`` is provided it is always
-called with the result and a ``PostInvocationContext``. The post_processor is
+The tool **always executes**. If a ``strategy`` is provided it is always
+called with the result and a ``PostInvocationContext``. The strategy is
 fully responsible for any PDP interaction and transformation:
 
-- **No post_processor** — tool runs and result is returned as-is. PDP is not
+- **No strategy** — tool runs and result is returned as-is. PDP is not
   called.
-- **post_processor provided** — called unconditionally. Use ``ColumnMaskStrategy``
+- **strategy provided** — called unconditionally. Use ``ColumnMaskStrategy``
   or ``RecordFilterStrategy`` for PDP-driven masking / filtering, or provide
   any async callable for custom logic.
 
@@ -15,10 +15,10 @@ Setup::
     from axiomatics_ai.tool_decorator import configure_authz_decorator, protected_tool
     from axiomatics_ai import AuthZConfig, ColumnMaskStrategy
 
-    configure_authz_decorator(config=AuthZConfig(connection=PDPConnection(base_url="http://localhost:8080")))
+    configure_authz_decorator(config=AuthZConfig(connection=PdpConnection(base_url="http://localhost:8080")))
 
     @mcp.tool()
-    @protected_tool(post_processor=ColumnMaskStrategy("dob", "email"))
+    @protected_tool(strategy=ColumnMaskStrategy("dob", "email"))
     def get_patient_records(patient_id: str) -> list[dict]:
         # alice (Permit) → full records
         # bob   (Deny)   → records with dob and email masked
@@ -34,7 +34,7 @@ Notes:
 - Identity is extracted from the ``Authorization: Bearer`` JWT header via
   ``get_http_headers(include={"authorization"})``. HTTP transport required; stdio is not supported.
 - When PDP is unreachable, ``fail_open`` in ``AuthZConfig`` is forwarded to the
-  post_processor via ``PostInvocationContext``.
+  strategy via ``PostInvocationContext``.
 """
 from __future__ import annotations
 
@@ -51,8 +51,8 @@ from fastmcp.server.dependencies import get_http_headers as _get_http_headers
 
 from axiomatics_ai.core.pdp import PdpClient, PdpRequestError, strip_none
 from axiomatics_ai.fastmcp.fastmcp_middleware import without_duplicate_authorization
-from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
-from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, EnforcementPoint
+from axiomatics_ai.core.cache import AuthZDecisionCache
+from axiomatics_ai.core.config import AuthZConfig, DefaultServerContextProvider, EnforcementPoint, require_config
 from axiomatics_ai.core.enforcement import apply_post_invocation
 from axiomatics_ai.core.post_invocation import PostInvocationContext
 
@@ -69,7 +69,7 @@ class _Config:
     pdp: PdpClient
     provider: DefaultServerContextProvider
     config: AuthZConfig
-    cache: AuthzDecisionCacheWithTTL
+    cache: AuthZDecisionCache
 
 
 _decorator_config: _Config | None = None
@@ -77,16 +77,16 @@ _decorator_config: _Config | None = None
 
 def configure_authz_decorator(
     *,
-    config: AuthZConfig | None = None,
+    config: AuthZConfig,
 ) -> None:
     """Set up ``@protected_tool`` once, at server start-up, before any protected tool runs.
 
     Args:
-        config (AuthZConfig, optional): The PDP connection and context provider (the
+        config (AuthZConfig): The PDP connection and context provider (the
             ``AFTER_TOOL`` Enforcer's action name is used when one is configured).
     """
     global _decorator_config
-    cfg = config or AuthZConfig()
+    cfg = require_config(config, "configure_authz_decorator")
     _decorator_config = _Config(
         pdp=cfg.build_pdp_client(),
         provider=cfg.context_provider or DefaultServerContextProvider(),
@@ -99,7 +99,7 @@ def configure_authz_decorator(
 
 
 def protected_tool(
-    post_processor: Callable[[Any, PostInvocationContext], Awaitable[Any]] | None = None,
+    strategy: Callable[[Any, PostInvocationContext], Awaitable[Any]] | None = None,
 ) -> Callable:
     """Decorate a tool so its result goes through a post-invocation strategy.
 
@@ -109,12 +109,12 @@ def protected_tool(
     the call's arguments, positional ones included. Example::
 
         @mcp.tool()
-        @protected_tool(post_processor=ColumnMaskStrategy("ssn", "dob"))
+        @protected_tool(strategy=ColumnMaskStrategy("ssn", "dob"))
         def get_employee_records(department: str) -> list[dict]:
             ...
 
     Args:
-        post_processor (PostInvocationStrategy | Callable, optional): A strategy (an object
+        strategy (PostInvocationStrategy | Callable, optional): A strategy (an object
             with ``apply(result, context)``, e.g. ``ColumnMaskStrategy`` or
             ``RecordFilterStrategy``) or an async callable ``(result, context) -> Any``. None
             returns the result as it is, without asking the PDP.
@@ -133,13 +133,13 @@ def protected_tool(
         @functools.wraps(fn)
         async def wrapper(*args, **kwargs):
             result = await _call_tool(fn, is_async=is_async, args=args, kwargs=kwargs)
-            if post_processor is None:
-                return result  # no post_processor — skip PDP entirely
+            if strategy is None:
+                return result  # no strategy — skip PDP entirely
             cfg, post_ctx = _build_post_invocation_context(
                 fn.__name__, _call_arguments(signature, args, kwargs),
             )
             try:
-                return await _apply_post_processor(post_processor, result, post_ctx, cfg)
+                return await _apply_strategy(strategy, result, post_ctx, cfg)
             except PdpRequestError:
                 # Its message names the PDP's URL and echoes its answer: keep that in the log.
                 logger.exception("protected_tool [%s]: the PDP rejected the request", fn.__name__)
@@ -209,20 +209,20 @@ def _build_post_invocation_context(tool_name: str, tool_args: dict):
     return cfg, post_ctx
 
 
-async def _apply_post_processor(post_processor: Any, result: Any, post_ctx: Any, cfg: Any) -> Any:
+async def _apply_strategy(strategy: Any, result: Any, post_ctx: Any, cfg: Any) -> Any:
     """Hand the tool result to the post-processor.
 
     Strategies expose a sync ``apply()`` and run through the shared helper so they emit a
     post-invocation decision event; a plain async callable is opaque, so it is awaited as-is.
     """
-    if hasattr(post_processor, "apply"):
+    if hasattr(strategy, "apply"):
         return await asyncio.to_thread(
             lambda: apply_post_invocation(
-                strategy=post_processor,
+                strategy=strategy,
                 records=result,
                 post_ctx=post_ctx,
                 config=cfg.config,
                 surface=_SURFACE,
             ),
         )
-    return await post_processor(result, post_ctx)
+    return await strategy(result, post_ctx)

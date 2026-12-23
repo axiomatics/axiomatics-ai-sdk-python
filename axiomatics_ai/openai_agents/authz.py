@@ -49,7 +49,7 @@ from collections import OrderedDict
 from typing import Any
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint
+from axiomatics_ai.core.config import AuthZConfig, DefaultClientContextProvider, EnforcementPoint, require_config
 from axiomatics_ai.core.enforcement import (
     ToolCallDecision,
     authorized_tool_invocation,
@@ -62,6 +62,7 @@ from axiomatics_ai.core.enforcement import (
 from axiomatics_ai.core.pdp import ApprovalDecision, ApprovalRequest
 from axiomatics_ai.core.pdp.obligations import args_hash
 from axiomatics_ai.core.post_invocation import PostInvocationContext
+from axiomatics_ai.core.tool_definitions import definition_attribute, definition_hashes
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,9 @@ class _OpenAIAuthZ:
 
     _SURFACE = "openai_agents"
 
-    def __init__(self, config: AuthZConfig, agent_name: str | None = None) -> None:
+    def __init__(self, config: AuthZConfig, acting_agent: str | None = None) -> None:
         self.config = config
-        self.agent_name = agent_name   # sent as the subject's attribute_names.acting_agent
+        self.acting_agent = acting_agent   # sent as the subject's attribute_names.acting_agent
         self._provider = self.config.context_provider or DefaultClientContextProvider()
         self._ads = config.build_pdp_client()
         self._cache = config.build_cache()
@@ -122,6 +123,8 @@ class _OpenAIAuthZ:
         # another process isn't in here, so its rejection isn't logged by us.
         self._pending: dict[str, tuple[str, dict[str, Any], dict[str, Any]]] = {}
         self._pending_lock = threading.Lock()
+        # Each tool's (name, description, input schema), as last listed: for its definition hash.
+        self._definitions: dict[str, tuple[str, str | None, Any]] = {}
         # Calls whose human approval was used: a saved RunState resumed again must not run
         # the tool again on the same approval (bounded; in this process only).
         self._used_approvals: OrderedDict[str, None] = OrderedDict()
@@ -177,19 +180,32 @@ class _OpenAIAuthZ:
         return guard_content(
             config=self.config, pdp=self._ads, cache=self._cache, provider=self._provider,
             surface=self._SURFACE, point=point, content=content, run_context=ctx,
-            agent_name=self.agent_name,
+            acting_agent=self.acting_agent,
         )
 
     def _resolve(self, ctx: dict[str, Any]):
         return resolve_authz_context(
             self._provider, ctx,
-            agent_name=self.agent_name, agent_attribute=self.config.attribute_names.acting_agent,
+            acting_agent=self.acting_agent, agent_attribute=self.config.attribute_names.acting_agent,
         )
 
     # ── visibility ──────────────────────────────────────────────────────────────
+    def remember_definitions(self, tools: list) -> dict[str, str | None] | None:
+        """Keep the tools' definitions for the call checks; their hashes when they are sent."""
+        definitions = [_tool_definition(t) for t in tools if getattr(t, "name", None)]
+        self._definitions.update((d[0], d) for d in definitions)
+        if not self.config.attribute_names.tool_definition_hash:
+            return None
+        return definition_hashes(definitions)
+
+    def _with_definition(self, resource: dict, tool_name: str) -> dict:
+        definition = self._definitions.get(tool_name)
+        return {**resource, **definition_attribute(self.config, *definition)} if definition else resource
+
     def permitted_tools(
         self, ctx: dict[str, Any], tool_names: list[str],
         point: EnforcementPoint = EnforcementPoint.TOOL_VISIBILITY,
+        hashes: dict[str, str | None] | None = None,
     ) -> set[str]:
         """Decide which of ``tool_names`` the caller may use at ``point`` (one batched request).
 
@@ -209,7 +225,8 @@ class _OpenAIAuthZ:
             action=action,
             tool_names=tool_names,
             environment=resolved.environment,
-            enforcement_point="tool_visibility" if point is EnforcementPoint.TOOL_VISIBILITY else "tool_invocation",
+            enforcement_point=point.value,
+            definition_hashes=hashes,
         ))
 
     # ── invocation ──────────────────────────────────────────────────────────────
@@ -222,10 +239,10 @@ class _OpenAIAuthZ:
         action = self._provider.get_action(
             self.config.enforcer(EnforcementPoint.BEFORE_TOOL).action_name, ctx
         )
-        resource = self._provider.get_resource(
+        resource = self._with_definition(self._provider.get_resource(
             tool_name, ctx, args=args,
             resource_name_attribute=self.config.attribute_names.tool,
-        )
+        ), tool_name)
         return authorized_tool_invocation(
             pdp=self._ads,
             cache=self._cache,
@@ -254,10 +271,10 @@ class _OpenAIAuthZ:
         action = self._provider.get_action(
             self.config.enforcer(EnforcementPoint.BEFORE_TOOL).action_name, ctx
         )
-        resource = self._provider.get_resource(
+        resource = self._with_definition(self._provider.get_resource(
             tool_name, ctx, args=args,
             resource_name_attribute=self.config.attribute_names.tool,
-        )
+        ), tool_name)
         return needs_human_approval(
             pdp=self._ads,
             cache=self._cache,
@@ -297,7 +314,7 @@ class _OpenAIAuthZ:
         message under ``on_unrecognized_output="fail_closed"``.
         """
         post_enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if post_enforcer is None or post_enforcer.strategy is None:
+        if post_enforcer is None or not post_enforcer.processes_output(tool_name):
             return result
         resolved = self._resolve(ctx)
         action_name = post_enforcer.action_overrides.get(tool_name, post_enforcer.action_name)
@@ -458,18 +475,26 @@ def _sdk_approval(
     return None if status is None else ApprovalDecision(approved=status is True)
 
 
+def _approval_records(context: Any, tool_name: str) -> list[Any]:
+    """The SDK's approval records for a tool.
+
+    Keyed by the tool's name, or (openai-agents 0.27+) by a key naming the tool and its owning
+    agent, whose ``tool_key`` is the name.
+    """
+    approvals = getattr(context, "_approvals", None)
+    if not isinstance(approvals, dict):
+        return []
+    return [r for k, r in approvals.items() if k == tool_name or getattr(k, "tool_key", None) == tool_name]
+
+
 def _approved_by_call_id(context: Any, tool_name: str, call_id: str) -> bool:
     """Whether the SDK holds an approval of this exact call, not a blanket one for the tool."""
-    record = (getattr(context, "_approvals", None) or {}).get(tool_name)
-    approved = getattr(record, "approved", None)
-    return isinstance(approved, list) and call_id in approved
+    return any(call_id in (getattr(r, "approved", None) or ()) for r in _approval_records(context, tool_name))
 
 
 def _rejected_by_call_id(context: Any, tool_name: str, call_id: str) -> bool:
     """Whether the SDK holds a rejection of this exact call, not a blanket one for the tool."""
-    record = (getattr(context, "_approvals", None) or {}).get(tool_name)
-    rejected = getattr(record, "rejected", None)
-    return isinstance(rejected, list) and call_id in rejected
+    return any(call_id in (getattr(r, "rejected", None) or ()) for r in _approval_records(context, tool_name))
 
 
 def _pdp_needs_approval(original: Any, tool_name: str, engine: _OpenAIAuthZ):
@@ -501,6 +526,11 @@ def _pdp_needs_approval(original: Any, tool_name: str, engine: _OpenAIAuthZ):
     return needs_approval
 
 
+def _tool_definition(tool: Any) -> tuple[str, str | None, Any]:
+    """A tool's name, description and input schema (a function tool's ``params_json_schema``)."""
+    return tool.name, getattr(tool, "description", None), getattr(tool, "params_json_schema", None)
+
+
 async def _maybe_await(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
@@ -508,7 +538,7 @@ async def _maybe_await(value: Any) -> Any:
 def _tools_visible_to(ctx: dict, tools: list, engine: _OpenAIAuthZ) -> list:
     """The subset of ``tools`` the caller may see, per the TOOL_VISIBILITY decision."""
     names = [name for name in (getattr(t, "name", None) for t in tools) if name]
-    permitted = engine.permitted_tools(ctx, names)
+    permitted = engine.permitted_tools(ctx, names, hashes=engine.remember_definitions(tools))
     denied = set(names) - permitted
     if denied:
         logger.debug("OpenAI tool visibility [%s]: hiding %s", ctx, sorted(denied))
@@ -539,7 +569,7 @@ def _wrap_tools_for_invocation(tools: list, engine: _OpenAIAuthZ, config: AuthZC
             _wrap_on_invoke(tool, engine, config)
 
 
-def authorized_openai_agent(agent: Any, config: AuthZConfig | None = None):
+def authorized_openai_agent(agent: Any, config: AuthZConfig):
     """Attach authorization to an OpenAI Agents SDK ``Agent`` and return it (the same instance).
 
     Wraps ``agent.get_all_tools`` (which the Runner calls every turn with the run's context) to
@@ -559,12 +589,12 @@ def authorized_openai_agent(agent: Any, config: AuthZConfig | None = None):
 
     Args:
         agent (Agent): The OpenAI Agents SDK agent.
-        config (AuthZConfig, optional): What to enforce and where the PDP is.
+        config (AuthZConfig): What to enforce and where the PDP is.
 
     Returns:
         Agent: ``agent``, with enforcement attached.
     """
-    config = config or AuthZConfig()
+    config = require_config(config, "authorized_openai_agent")
     for each in _agent_tree(agent):
         if not getattr(each, _AUTHORIZED_FLAG, False):
             _attach(each, config)

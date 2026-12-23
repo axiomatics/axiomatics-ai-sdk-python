@@ -5,6 +5,11 @@ sees it. A **strategy** receives the parsed result and a `PostInvocationContext`
 and returns the possibly transformed result. The strategy owns both the PDP call and the
 transformation.
 
+The same point can also guard a tool's output against instructions aimed at the agent: an LLM
+enricher classifies it and the PDP decides whether the model may read it
+([Tool output guards](content-guards.md#tool-output-guards)). A strategy runs first; the guard
+classifies what the strategy left.
+
 ## Built-in strategies
 
 | Strategy | PDP call | On Deny |
@@ -13,7 +18,7 @@ transformation.
 | `ColumnMaskStrategy("f1", "f2")` | one request for the whole result | named fields replaced with `***`, at any depth |
 
 Set the strategy on the `AFTER_TOOL` Enforcer for the middleware paths, or pass it as
-`post_processor=` on `@protected_tool`:
+`strategy=` on `@protected_tool`:
 
 ```python
 from axiomatics_ai import AuthZConfig, ColumnMaskStrategy, EnforcementPoint, Enforcer, protected_tool
@@ -27,7 +32,7 @@ config = AuthZConfig(enforcement={
 })
 
 # tool_decorator
-@protected_tool(post_processor=ColumnMaskStrategy("ssn", "dob"))
+@protected_tool(strategy=ColumnMaskStrategy("ssn", "dob"))
 def get_employee() -> dict: ...
 ```
 
@@ -54,6 +59,21 @@ client reading either never sees a record the policy removed.
 All the records of one result go to the PDP in one batched request. A record's own fields are
 never searched for more records. A tool that returns a dict is therefore filtered too. Its record goes to the PDP like any other,
 so a record policy must permit it.
+
+When the shape rule reads a tool's output wrongly, say where the records are with
+`records_key`. A record that holds a list (`{"name": "Bob", "ssn": "...", "visits": [...]}`)
+is read as a container by shape, so its own fields never reach the PDP; `records_key=""` makes
+it one record:
+
+```python
+RecordFilterStrategy(records_key="")              # the result is a record, or a list of records
+RecordFilterStrategy(records_key="data.results")  # only this list holds records; the rest is kept
+```
+
+A path that isn't in the output raises an error, so the result isn't returned.
+
+Pydantic models and dataclasses in a tool's data are read as dicts (both strategies). The
+filtered or masked result keeps them as dicts.
 
 ### Output the strategy cannot inspect
 

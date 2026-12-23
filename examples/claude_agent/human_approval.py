@@ -45,7 +45,7 @@ from axiomatics_ai import (
     ApprovalDecision,
     AuthZConfig,
     ObligationsAndAdviceConfig,
-    PDPConnection,
+    PdpConnection,
     standard_tool_enforcement,
 )
 from axiomatics_ai.claude_agent import authorized_claude_options
@@ -80,7 +80,7 @@ async def approver(request) -> ApprovalDecision:
 
 def options_for(user: str) -> ClaudeAgentOptions:
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement=standard_tool_enforcement(visibility=False, post_invocation=False),
         context_provider=InvoiceContextProvider(),
         obligations_and_advice=ObligationsAndAdviceConfig(approval=ApprovalConfig(approver=approver)),
@@ -89,7 +89,7 @@ def options_for(user: str) -> ClaudeAgentOptions:
     finance = create_sdk_mcp_server("finance", tools=[list_invoices, pay_invoice, cancel_invoice])
     # The PreToolUse hook from authorized_claude_options governs every tool call.
     base = ClaudeAgentOptions(model=MODEL, system_prompt=SYSTEM_PROMPT, mcp_servers={"finance": finance}, max_turns=6)
-    return authorized_claude_options(base, config, identity={"username": user})
+    return authorized_claude_options(base, config, context={"username": user})
 
 
 async def ask(request: str) -> None:

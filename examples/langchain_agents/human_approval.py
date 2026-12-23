@@ -49,7 +49,7 @@ from axiomatics_ai import (
     AuthZConfig,
     LangChainAgentAuthZMiddleware,
     ObligationsAndAdviceConfig,
-    PDPConnection,
+    PdpConnection,
     standard_tool_enforcement,
 )
 
@@ -78,7 +78,7 @@ def cancel_invoice(invoice_id: str) -> str:
 def build_agent(use_approver: bool):
     approver = (lambda request: ApprovalDecision.from_answer(ask_human(request.to_payload()))) if use_approver else None
     config = AuthZConfig(
-        connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
+        connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")),
         enforcement=standard_tool_enforcement(visibility=False, post_invocation=False),
         context_provider=InvoiceContextProvider(),
         obligations_and_advice=ObligationsAndAdviceConfig(approval=ApprovalConfig(approver=approver)),

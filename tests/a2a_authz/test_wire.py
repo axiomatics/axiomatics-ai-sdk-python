@@ -33,7 +33,8 @@ def test_parse_jsonrpc_rejects_non_rpc():
 
 def test_parse_jsonrpc_accepts_rpc():
     rpc = _wire.parse_jsonrpc(jsonrpc("message/send", params_v03()))
-    assert rpc is not None and rpc["method"] == "message/send"
+    assert rpc is not None
+    assert rpc["method"] == "message/send"
 
 
 @pytest.mark.parametrize("params_fn", [params_v03, params_v1])

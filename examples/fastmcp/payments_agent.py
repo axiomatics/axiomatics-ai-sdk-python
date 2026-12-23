@@ -35,7 +35,8 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain_litellm import ChatLiteLLM
-from langchain_mcp_adapters.client import MultiServerMCPClient
+from fastmcp.client.transports import StreamableHttpTransport
+from langchain.mcp import MCPAdapter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # examples/, for the shared local_test_issuer
 from local_test_issuer import LocalTestIssuer
@@ -59,11 +60,8 @@ def approved_payment(amount: str, creditor: str) -> dict:
 
 async def run(label: str, token: str, request: str) -> None:
     print(f"\n── {label}\n   request: {request}")
-    client = MultiServerMCPClient({"payments": {
-        "transport": "streamable_http", "url": SERVER_URL,
-        "headers": {"Authorization": f"Bearer {token}"},
-    }})
-    tools = await client.get_tools()
+    server = StreamableHttpTransport(SERVER_URL, headers={"Authorization": f"Bearer {token}"})
+    tools = await MCPAdapter(server).list_tools()
     for tool in tools:
         tool.handle_tool_error = True   # a denied call comes back to the model as a tool error
     print(f"   tools the agent can see: {[t.name for t in tools]}")

@@ -6,7 +6,7 @@ the environment / `.env`.
 
 | Script | What it shows |
 |---|---|
-| `masking_server.py` | A FastMCP server whose tools are decorated with `@protected_tool(post_processor=...)` — `ColumnMaskStrategy` masks PII fields on Deny; a custom strategy redacts free-text emails. |
+| `masking_server.py` | A FastMCP server whose tools are decorated with `@protected_tool(strategy=...)` — `ColumnMaskStrategy` masks PII fields on Deny; a custom strategy redacts free-text emails. |
 | `masking_client.py` | A LangChain agent calling the masking server — alice sees full data, bob gets masked/redacted results. |
 
 ```bash

@@ -10,7 +10,7 @@ from typing import Any
 
 from axiomatics_ai.core.pdp import PdpClient
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
-from axiomatics_ai.core.cache import AuthzDecisionCacheWithTTL
+from axiomatics_ai.core.cache import AuthZDecisionCache
 from axiomatics_ai.core.config import AuthZConfig, EnforcementPoint
 from axiomatics_ai.core.enforcement import authorized_call
 
@@ -22,7 +22,7 @@ class A2AAuthorizationError(PermissionError):
 def authorize_invocation(
     *,
     pdp: PdpClient,
-    cache: AuthzDecisionCacheWithTTL,
+    cache: AuthZDecisionCache,
     config: AuthZConfig,
     provider: Any,
     context: Any,
@@ -40,7 +40,7 @@ def authorize_invocation(
 
     Args:
         pdp (PdpClient): The PDP client.
-        cache (AuthzDecisionCacheWithTTL): The decision cache.
+        cache (AuthZDecisionCache): The decision cache.
         config (AuthZConfig): The config (the A2A_INVOCATION action name, attribute names).
         provider (ContextProvider): Builds the attributes from ``context``.
         context (Any): The subject dict on the client, the HTTP headers on the server.

@@ -93,7 +93,7 @@ def fake_authz(monkeypatch):
     """
     def install(bet, context=None):
         monkeypatch.setattr(wrap_module, "_resolve_context", lambda: context or {"user_id": "u1"})
-        monkeypatch.setattr(PdpClient, "get_constraints", lambda self, **kw: bet)
+        monkeypatch.setattr(PdpClient, "partial_evaluation", lambda self, **kw: bet)
 
     return install
 

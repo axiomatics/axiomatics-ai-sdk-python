@@ -37,7 +37,7 @@ from fastmcp import FastMCP
 
 from axiomatics_ai.core.config import AuthZConfig
 from axiomatics_ai.fastmcp import FastMCPAuthZMiddleware
-from axiomatics_ai import PDPConnection, standard_tool_enforcement
+from axiomatics_ai import PdpConnection, standard_tool_enforcement
 
 mcp = FastMCP("axio-fastmcp-example")
 
@@ -68,7 +68,7 @@ def send_email(to: str, subject: str, body: str) -> str:
 # - stdio transport is not supported; use http or sse.
 mcp.add_middleware(
     FastMCPAuthZMiddleware(
-        AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement(),
+        AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080")), enforcement=standard_tool_enforcement(),
         )
     )
 )

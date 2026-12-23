@@ -1,0 +1,142 @@
+identity: bbbbcccc-dddd-eeee-ffff-000000000001
+metadata:
+  description: >
+    Domain for the session-facts example (examples/langchain_agents/session_facts.py).
+
+    A decision that depends on what happened earlier in the session: once a customer record
+    was read, the session may only email inside the company.
+
+    Subject attribute:     username
+    Action attribute:      name (= "tool_invocation")
+    Resource attributes:   tool_name, customer_id, to, subject, body
+    Environment attributes:
+      session_id     — the app's session
+      session_facts  — the facts recorded in the session (a bag of strings, from the app)
+
+    Obligation:
+      record-session-fact (attribute fact) — the app stores the fact for the session; if it
+      can't, the SDK denies the call.
+
+    Policy (first-applicable):
+      1. read_customer_record: permitted, with obligation record-session-fact
+         (fact = "read_customer_data").
+      2. send_email outside @acme.com, after read_customer_data: denied.
+      3. send_email otherwise: permitted.
+      4. Anything else: denied.
+
+attributes:
+  username:
+    xacmlId: username
+    category: AccessSubject
+    datatype: string
+  name:
+    xacmlId: name
+    category: Action
+    datatype: string
+  tool_name:
+    xacmlId: tool_name
+    category: Resource
+    datatype: string
+  customer_id:
+    xacmlId: customer_id
+    category: Resource
+    datatype: string
+  to:
+    xacmlId: to
+    category: Resource
+    datatype: string
+  subject:
+    xacmlId: subject
+    category: Resource
+    datatype: string
+  body:
+    xacmlId: body
+    category: Resource
+    datatype: string
+  session_id:
+    xacmlId: session_id
+    category: Environment
+    datatype: string
+  session_facts:
+    xacmlId: session_facts
+    category: Environment
+    datatype: string
+
+policy:
+  mainPolicyId: 'http://example.com/axiomatics/examples/SessionFacts'
+  xacmlSpecifications:
+    - >-
+      <xacml3:PolicySet Version="1.0"
+      xmlns:xacml3="urn:oasis:names:tc:xacml:3.0:core:schema:wd-17"
+      PolicyCombiningAlgId="urn:oasis:names:tc:xacml:1.0:policy-combining-algorithm:first-applicable"
+      PolicySetId="http://example.com/axiomatics/examples/SessionFacts">
+          <xacml3:Target/>
+
+          <xacml3:Policy Version="1.0" PolicyId="http://example.com/axiomatics/examples/SessionFacts/Invocation"
+          RuleCombiningAlgId="urn:oasis:names:tc:xacml:1.0:rule-combining-algorithm:first-applicable">
+              <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                  <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                      <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">tool_invocation</xacml3:AttributeValue>
+                      <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:action"
+                          AttributeId="name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                  </xacml3:Match>
+              </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+
+              <!-- 1. Reading a customer record is allowed, and remembered for the session. -->
+              <xacml3:Rule RuleId="read-customer-record" Effect="Permit">
+                  <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                      <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                          <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">read_customer_record</xacml3:AttributeValue>
+                          <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"
+                              AttributeId="tool_name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                      </xacml3:Match>
+                  </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+                  <xacml3:ObligationExpressions>
+                      <xacml3:ObligationExpression ObligationId="record-session-fact" FulfillOn="Permit">
+                          <xacml3:AttributeAssignmentExpression AttributeId="fact">
+                              <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">read_customer_data</xacml3:AttributeValue>
+                          </xacml3:AttributeAssignmentExpression>
+                      </xacml3:ObligationExpression>
+                  </xacml3:ObligationExpressions>
+              </xacml3:Rule>
+
+              <!-- 2. After customer data was read, no email leaves the company. -->
+              <xacml3:Rule RuleId="no-external-email-after-customer-data" Effect="Deny">
+                  <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                      <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                          <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">send_email</xacml3:AttributeValue>
+                          <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"
+                              AttributeId="tool_name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                      </xacml3:Match>
+                      <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                          <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">read_customer_data</xacml3:AttributeValue>
+                          <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:environment"
+                              AttributeId="session_facts" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                      </xacml3:Match>
+                  </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+                  <xacml3:Condition>
+                      <xacml3:Apply FunctionId="urn:oasis:names:tc:xacml:1.0:function:not">
+                          <xacml3:Apply FunctionId="urn:oasis:names:tc:xacml:3.0:function:any-of">
+                              <xacml3:Function FunctionId="urn:oasis:names:tc:xacml:3.0:function:string-ends-with"/>
+                              <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">@acme.com</xacml3:AttributeValue>
+                              <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"
+                                  AttributeId="to" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                          </xacml3:Apply>
+                      </xacml3:Apply>
+                  </xacml3:Condition>
+              </xacml3:Rule>
+
+              <!-- 3. Any other email is allowed. -->
+              <xacml3:Rule RuleId="send-email" Effect="Permit">
+                  <xacml3:Target><xacml3:AnyOf><xacml3:AllOf>
+                      <xacml3:Match MatchId="urn:oasis:names:tc:xacml:1.0:function:string-equal">
+                          <xacml3:AttributeValue DataType="http://www.w3.org/2001/XMLSchema#string">send_email</xacml3:AttributeValue>
+                          <xacml3:AttributeDesignator MustBePresent="false" Category="urn:oasis:names:tc:xacml:3.0:attribute-category:resource"
+                              AttributeId="tool_name" DataType="http://www.w3.org/2001/XMLSchema#string"/>
+                      </xacml3:Match>
+                  </xacml3:AllOf></xacml3:AnyOf></xacml3:Target>
+              </xacml3:Rule>
+
+              <xacml3:Rule RuleId="deny-everything-else" Effect="Deny"/>
+          </xacml3:Policy>
+      </xacml3:PolicySet>

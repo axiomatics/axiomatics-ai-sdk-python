@@ -9,6 +9,7 @@ import asyncio
 import dataclasses
 import json
 import logging
+import posixpath
 from typing import Any
 from collections.abc import Awaitable, Callable
 
@@ -19,19 +20,23 @@ from langchain.agents.middleware import (
     ToolCallRequest,
 )
 from langchain.agents.middleware.types import ToolMessage
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.types import Command, interrupt
 
 from axiomatics_ai.core.authz_helpers import resolve_authz_context
 from axiomatics_ai.core.config import (
+    BLOCKED_PROMPT_PLACEHOLDER,
     AuthZConfig,
     ContextProvider,
     DefaultClientContextProvider,
     EnforcementPoint,
+    require_config,
 )
 from axiomatics_ai.core.enforcement import (
     EnforcementResult,
     ToolCallDecision,
+    authorized_call,
     authorized_tool_invocation,
     authorized_tools,
     denial_message,
@@ -40,6 +45,7 @@ from axiomatics_ai.core.enforcement import (
 )
 from axiomatics_ai.core.pdp import ApprovalDecision, ApprovalRequest
 from axiomatics_ai.core.post_invocation import PostInvocationContext
+from axiomatics_ai.core.tool_definitions import definition_attribute, definition_hashes
 from axiomatics_ai.core.records_helpers import is_content_blocks
 
 logger = logging.getLogger(__name__)
@@ -56,18 +62,50 @@ def _ask_through_interrupt(request: ApprovalRequest) -> ApprovalDecision:
     return ApprovalDecision.from_answer(interrupt(request.to_payload()))
 
 
-def _user_prompt(request: ModelRequest) -> str | None:
-    """Get the user's prompt text for a BEFORE_MODEL guard, or None if this is not a fresh user turn.
+# Marks the refusal answering a blocked prompt, so later turns can find that prompt.
+_BLOCKED_PROMPT_MARK = "axiomatics_blocked_prompt"
 
-    Only fires when the last message is a ``HumanMessage`` (so continuation turns after a tool
-    result are skipped), and returns only its text: reasoning and other content blocks are
-    excluded by ``.text``.
+
+def _user_prompt(request: ModelRequest) -> str | None:
+    """Get the user's new text for a BEFORE_MODEL guard, or None if this is not a fresh user turn.
+
+    The new text is every ``HumanMessage`` since the last other message, joined: an app can
+    add several, and each one reaches the model. None when the last message is not a
+    ``HumanMessage`` (a continuation after a tool result). Only text counts: reasoning and
+    other content blocks are excluded by ``.text``.
+    """
+    texts = []
+    for message in reversed(getattr(request, "messages", None) or []):
+        if getattr(message, "type", None) != "human":
+            break
+        texts.append((message.text or "").strip())
+    text = "\n\n".join(t for t in reversed(texts) if t)
+    return text or None
+
+
+def _without_blocked_prompts(request: ModelRequest) -> ModelRequest:
+    """Replace each user message a BEFORE_MODEL refusal answered with a placeholder.
+
+    A blocked prompt stays in the agent's state (the checkpointer keeps it); without this, the
+    model would read it on the user's next turn.
     """
     messages = getattr(request, "messages", None) or []
-    if not messages or getattr(messages[-1], "type", None) != "human":
-        return None
-    text = (messages[-1].text or "").strip()
-    return text or None
+    cleaned = list(messages)
+    for i, message in enumerate(messages):
+        if getattr(message, "type", None) != "ai" or not message.response_metadata.get(_BLOCKED_PROMPT_MARK):
+            continue
+        j = i - 1
+        while j >= 0 and getattr(messages[j], "type", None) == "human":
+            cleaned[j] = HumanMessage(content=BLOCKED_PROMPT_PLACEHOLDER, id=messages[j].id)
+            j -= 1
+    if all(a is b for a, b in zip(cleaned, messages, strict=True)):
+        return request
+    return request.override(messages=cleaned)
+
+
+def _state_value(request: Any, key: str) -> Any:
+    state = getattr(request, "state", None) or {}
+    return state.get(key) if isinstance(state, dict) else getattr(state, key, None)
 
 
 def _user_messages(request: ToolCallRequest) -> list[str]:
@@ -79,6 +117,48 @@ def _user_messages(request: ToolCallRequest) -> list[str]:
     state = getattr(request, "state", None) or {}
     messages = state.get("messages", []) if isinstance(state, dict) else getattr(state, "messages", [])
     return [m.text for m in messages or [] if getattr(m, "type", None) == "human" and m.text]
+
+
+def _tool_name(tool: Any) -> str:
+    return tool["name"] if isinstance(tool, dict) else tool.name
+
+
+def _tool_definition(tool: Any) -> tuple[str, str | None, Any]:
+    """A tool's name, description and input schema, as the model is shown them."""
+    function = convert_to_openai_tool(tool).get("function", {})
+    return function.get("name", _tool_name(tool)), function.get("description"), function.get("parameters")
+
+
+# deepagents' tools that search a directory; no path means the whole filesystem.
+_DIRECTORY_TOOLS = frozenset({"ls", "glob", "grep"})
+
+
+def _skills_touched(tool_name: str, args: dict, skills: list) -> list[str]:
+    """The deepagents skills a file tool call can read.
+
+    The skill a file is in, or every skill in (or below) a searched directory.
+    """
+    if tool_name in _DIRECTORY_TOOLS:
+        path = args.get("path") or "/"
+    elif isinstance(args.get("file_path"), str):
+        path = args["file_path"]
+    else:
+        return []
+    path = posixpath.normpath("/" + path.lstrip("/"))
+    touched = []
+    for skill in skills:
+        directory = posixpath.dirname(posixpath.normpath(skill.get("path", "")))
+        inside_skill = path == directory or path.startswith(directory + "/")
+        covers_skill = tool_name in _DIRECTORY_TOOLS and (path == "/" or directory.startswith(path + "/"))
+        if inside_skill or covers_skill:
+            touched.append(skill["name"])
+    return sorted(touched)
+
+
+def _skill_attribute(names: list[str], attribute: str) -> dict:
+    if not names:
+        return {}
+    return {attribute: names[0] if len(names) == 1 else names}
 
 
 def _answer_text(response: ModelResponse) -> str | None:
@@ -93,7 +173,7 @@ def _answer_text(response: ModelResponse) -> str | None:
 
 
 def _refusal_response(reason: str) -> ModelResponse:
-    return ModelResponse(result=[AIMessage(content=reason)])
+    return ModelResponse(result=[AIMessage(content=reason, response_metadata={_BLOCKED_PROMPT_MARK: True})])
 
 
 def _withheld_answer(response: ModelResponse, reason: str) -> ModelResponse:
@@ -112,8 +192,9 @@ def _withheld_answer(response: ModelResponse, reason: str) -> ModelResponse:
 class LangChainAgentAuthZMiddleware(AgentMiddleware):
     """LangChain agent middleware enforcing authorization through a PDP.
 
-    - ``wrap_model_call`` / ``awrap_model_call``: ``BEFORE_MODEL`` guards the user prompt (a
-      block returns a refusal and the model is never called); ``TOOL_VISIBILITY`` filters the
+    - ``wrap_model_call`` / ``awrap_model_call``: ``BEFORE_MODEL`` guards the user's new
+      messages (a block returns a refusal and the model is never called; on later turns the
+      model sees a placeholder in place of the blocked messages); ``TOOL_VISIBILITY`` filters the
       tool list on every model turn (one batched request); ``AFTER_MODEL`` guards the model's
       text, including text sent alongside a tool call (a block replaces the text and keeps the
       tool call).
@@ -127,24 +208,64 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
     through the config's context provider (``DefaultClientContextProvider`` by default).
 
     Args:
-        config (AuthZConfig, optional): What to enforce and where the PDP is; ``AuthZConfig()``
-            (nothing enforced) by default.
-        agent_name (str, optional): The agent this middleware runs in, sent as the subject's
+        config (AuthZConfig): What to enforce and where the PDP is.
+        acting_agent (str, optional): The agent this middleware runs in, sent as the subject's
             ``config.attribute_names.acting_agent``. The factories pass the agent's ``name``
             and each deepagents sub-agent's.
     """
 
     _SURFACE = "langchain_agents"
 
-    def __init__(self, config: AuthZConfig | None = None, *, agent_name: str | None = None):
-        self.config = config or AuthZConfig()
-        self.agent_name = agent_name
+    def __init__(self, config: AuthZConfig, *, acting_agent: str | None = None):
+        self.config = require_config(config, "LangChainAgentAuthZMiddleware")
+        self.acting_agent = acting_agent
         # Tools whose output isn't post-processed: deepagents' ``task`` when every sub-agent
         # is authorized (set by create_authorized_deep_agent).
         self._unchecked_output_tools: frozenset[str] = frozenset()
         self._provider: ContextProvider = self.config.context_provider or DefaultClientContextProvider()
         self._ads = self.config.build_pdp_client()
         self._cache = self.config.build_cache()
+
+    # ── before_model: pinned skills (deepagents) ──────────────────────────────
+
+    def before_model(self, state: Any, runtime: Any) -> dict | None:
+        """Drop the deepagents skills pinned in ``pinned_skills`` that the policy denies.
+
+        A pinned skill is loaded into the conversation with no tool call, so it is decided
+        here, as a ``read_file`` of its ``SKILL.md`` with its ``skill_name``: the request a
+        model's own read of it sends.
+        """
+        names = state.get("pinned_skills") if isinstance(state, dict) else None
+        if not names or not self.config.enforces(EnforcementPoint.BEFORE_TOOL):
+            return None
+        from langgraph.types import Overwrite
+
+        skills = {s["name"]: s for s in state.get("skills_metadata") or []}
+        permitted = [n for n in names if n in skills and self._may_pin(skills[n], runtime.context)]
+        if permitted == list(names):
+            return None
+        logger.info("Pinned skills denied by the policy: %s", sorted(set(names) - set(permitted)))
+        return {"pinned_skills": Overwrite(permitted)}
+
+    async def abefore_model(self, state: Any, runtime: Any) -> dict | None:
+        """Async ``before_model``; the PDP calls run on a worker thread."""
+        return await asyncio.to_thread(self.before_model, state, runtime)
+
+    def _may_pin(self, skill: dict, run_context: Any) -> bool:
+        ctx = self._resolve(run_context)
+        args = {"file_path": skill["path"]}
+        resource = {
+            **self._provider.get_resource(
+                "read_file", run_context, args=args, resource_name_attribute=self.config.attribute_names.tool,
+            ),
+            self.config.attribute_names.skill: skill["name"],
+        }
+        return authorized_call(
+            pdp=self._ads, cache=self._cache, config=self.config, surface=self._SURFACE,
+            subject=ctx.subject,
+            action=self._provider.get_action(self.config.enforcer(EnforcementPoint.BEFORE_TOOL).action_name, run_context),
+            resource=resource, environment=ctx.environment,
+        )
 
     # ── wrap_model_call: tool visibility ──────────────────────────────────────
 
@@ -165,6 +286,7 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
             its text withheld (answer blocked).
         """
         if self.config.enforces(EnforcementPoint.BEFORE_MODEL):
+            request = _without_blocked_prompts(request)
             prompt = _user_prompt(request)
             if prompt is not None:
                 result = self._guard_model_io(EnforcementPoint.BEFORE_MODEL, prompt, request.runtime.context)
@@ -201,6 +323,7 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
             ModelResponse: As for ``wrap_model_call``.
         """
         if self.config.enforces(EnforcementPoint.BEFORE_MODEL):
+            request = _without_blocked_prompts(request)
             prompt = _user_prompt(request)
             if prompt is not None:
                 result = await asyncio.to_thread(
@@ -240,13 +363,13 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
             point=point,
             content=content,
             run_context=run_context,
-            agent_name=self.agent_name,
+            acting_agent=self.acting_agent,
         )
 
     def _resolve(self, run_context: Any):
         return resolve_authz_context(
             self._provider, run_context,
-            agent_name=self.agent_name, agent_attribute=self.config.attribute_names.acting_agent,
+            acting_agent=self.acting_agent, agent_attribute=self.config.attribute_names.acting_agent,
         )
 
     # ── wrap_tool_call: tool invocation + post-invocation ─────────────────────
@@ -320,9 +443,15 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
             surface=self._SURFACE,
             subject=ctx.subject,
             action=action,
-            tool_names=[t.name for t in request.tools],
+            tool_names=[_tool_name(t) for t in request.tools],
             environment=ctx.environment,
+            definition_hashes=self._definition_hashes(request.tools),
         )
+
+    def _definition_hashes(self, tools: list) -> dict[str, str | None] | None:
+        if not self.config.attribute_names.tool_definition_hash:
+            return None
+        return definition_hashes(_tool_definition(t) for t in tools)
 
     # ── Private: tool invocation ───────────────────────────────────────────────
 
@@ -336,6 +465,13 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
             tool_name, request.runtime.context, args=args,
             resource_name_attribute=self.config.attribute_names.tool,
         )
+        if getattr(request, "tool", None) is not None:
+            resource = {**resource, **definition_attribute(self.config, *_tool_definition(request.tool))}
+        skills = _state_value(request, "skills_metadata") or []
+        if skills and isinstance(args, dict):
+            resource = {**resource, **_skill_attribute(
+                _skills_touched(tool_name, args, skills), self.config.attribute_names.skill,
+            )}
         return authorized_tool_invocation(
             pdp=self._ads,
             cache=self._cache,
@@ -356,13 +492,14 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
         return ToolMessage(
             content=denial_message(request.tool_call.get("name", "unknown"), decision),
             tool_call_id=request.tool_call.get("id", ""),
+            name=request.tool_call.get("name"),
         )
 
     # ── Private: post-invocation ───────────────────────────────────────────────
 
     def _apply_post_invocation(self, result: ToolMessage | Command, request: ToolCallRequest) -> ToolMessage | Command:
         enforcer = self.config.enforcer(EnforcementPoint.AFTER_TOOL)
-        if enforcer is None or enforcer.strategy is None:
+        if enforcer is None or not enforcer.processes_output(request.tool_call.get("name", "")):
             return result
         if request.tool_call.get("name") in self._unchecked_output_tools:
             return result
@@ -410,7 +547,7 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
         )
         if outcome.is_block:
             return ToolMessage(
-                content=outcome.reason, tool_call_id=result.tool_call_id, status="error",
+                content=outcome.reason, tool_call_id=result.tool_call_id, name=result.name, status="error",
             )
         if outcome.content is None:
             return result
@@ -418,4 +555,5 @@ class LangChainAgentAuthZMiddleware(AgentMiddleware):
         # Content blocks (an MCP tool's output) stay blocks; filtered records are serialized.
         if not isinstance(new_content, str) and not is_content_blocks(new_content):
             new_content = json.dumps(new_content)
-        return ToolMessage(content=new_content, tool_call_id=result.tool_call_id)
+        # The name is kept; the artifact is not: it can hold the unfiltered data.
+        return ToolMessage(content=new_content, tool_call_id=result.tool_call_id, name=result.name)

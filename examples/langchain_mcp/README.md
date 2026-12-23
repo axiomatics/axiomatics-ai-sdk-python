@@ -9,7 +9,7 @@ provider key from the environment / `.env`.
 |---|---|
 | `explicit_tool_filtering.py` | The recommended, call-site-explicit `authorized_mcp_tools(...)` on a loaded tool list. |
 | `tool_filtering_langgraph.py` | Tool filtering wired into a custom LangGraph graph (single MCP server). |
-| `multi_server_tool_filtering_langgraph.py` | The same across **multiple** MCP servers via `MultiServerMCPClient`. |
+| `multi_server_tool_filtering_langgraph.py` | The same across **multiple** MCP servers (one `MCPAdapter` per server). |
 
 **Supporting MCP servers** (started by the examples above as needed): `mcp_server.py`
 (single-server demo), `mcp_docs_server.py` + `mcp_account_server.py` (multi-server demo).

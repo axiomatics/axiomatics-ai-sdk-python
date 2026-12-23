@@ -41,7 +41,8 @@ def test_colliding_arg_is_dropped_with_warning(provider, caplog):
     assert resource == {"tool_name": "search_docs", "query": "q"}   # identifier wins
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "tool_name" in warnings[0].getMessage() and "search_docs" in warnings[0].getMessage()
+    assert "tool_name" in warnings[0].getMessage()
+    assert "search_docs" in warnings[0].getMessage()
 
 
 def test_no_warning_without_collision(provider, caplog):
@@ -74,4 +75,5 @@ def test_server_provider_warns_once_about_unverified_tokens(monkeypatch, caplog)
         DefaultServerContextProvider().get_subject({})
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert len(warnings) == 1
-    assert "WITHOUT verification" in warnings[0] and "AgentIdentityContextProvider" in warnings[0]
+    assert "WITHOUT verification" in warnings[0]
+    assert "AgentIdentityContextProvider" in warnings[0]

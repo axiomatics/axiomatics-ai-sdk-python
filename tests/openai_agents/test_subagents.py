@@ -71,7 +71,7 @@ class TestAgentTree:
         for agent in (root, direct, via_handoff, as_tool):
             engine = _engine_of(agent)
             assert engine.config is config
-            assert engine.agent_name == agent.name
+            assert engine.acting_agent == agent.name
 
     def test_recursively(self):
         grandchild = Agent(name="grandchild")
@@ -79,8 +79,8 @@ class TestAgentTree:
         child = Agent(name="child", tools=[child_tool_agent.as_tool(tool_name="t", tool_description="d")])
         root = Agent(name="root", handoffs=[child])
         authorized_openai_agent(root, _config())
-        assert _engine_of(grandchild).agent_name == "grandchild"
-        assert _engine_of(child_tool_agent).agent_name == "tool_child"
+        assert _engine_of(grandchild).acting_agent == "grandchild"
+        assert _engine_of(child_tool_agent).acting_agent == "tool_child"
 
     def test_twice_does_not_wrap_twice(self):
         child = Agent(name="child")
@@ -89,15 +89,18 @@ class TestAgentTree:
         authorized_openai_agent(root, config)
         root_tools, child_tools = root.get_all_tools, child.get_all_tools
         authorized_openai_agent(root, config)
-        assert root.get_all_tools is root_tools and child.get_all_tools is child_tools
-        assert _wrap_depth(root) == 1 and _wrap_depth(child) == 1
+        assert root.get_all_tools is root_tools
+        assert child.get_all_tools is child_tools
+        assert _wrap_depth(root) == 1
+        assert _wrap_depth(child) == 1
 
     def test_cycles_are_fine_and_each_agent_is_wrapped_once(self):
         a = Agent(name="a")
         b = Agent(name="b", handoffs=[a])
         a.handoffs = [b, a]
         authorized_openai_agent(a, _config())
-        assert _wrap_depth(a) == 1 and _wrap_depth(b) == 1
+        assert _wrap_depth(a) == 1
+        assert _wrap_depth(b) == 1
 
     def test_an_agent_reached_twice_is_wrapped_once(self):
         shared = Agent(name="shared")
@@ -126,7 +129,7 @@ class TestAgentTree:
         with caplog.at_level(logging.WARNING, logger="axiomatics_ai.openai_agents.authz"):
             authorized_openai_agent(root, _config())
         assert any("'elsewhere' names no agent" in r.getMessage() for r in caplog.records)
-        assert _engine_of(root).agent_name == "root"
+        assert _engine_of(root).acting_agent == "root"
 
 
 # ── the acting agent in the subject ──────────────────────────────────────────────
@@ -192,7 +195,8 @@ def test_an_agent_tool_is_still_checked_before_it_runs():
     _engine_of(agent)._ads = FakePdp(allowed_tools=set())
     tools = asyncio.run(agent.get_all_tools(FakeRunContext(ALICE)))
     out = asyncio.run(tools[0].on_invoke_tool(FakeToolContext(ALICE), "{}"))
-    assert isinstance(out, str) and "Access denied" in out
+    assert isinstance(out, str)
+    assert "Access denied" in out
 
 
 # ── SDK approval answers ─────────────────────────────────────────────────────────
@@ -220,12 +224,12 @@ class TestSdkApproval:
         wrapper = RunContextWrapper(context={})
         wrapper.approve_tool(_item("c1"))
         decision = _sdk_approval(wrapper, "pay", "c1", paused_here=paused_here)
-        assert decision is not None and decision.approved is True
+        assert decision is not None
+        assert decision.approved is True
 
     def test_a_blanket_approval_counts_for_the_call_paused_here(self):
         wrapper = RunContextWrapper(context={})
         wrapper.approve_tool(_item("c1"), always_approve=True)
-        assert wrapper._approvals["pay"].approved is True
         assert _sdk_approval(wrapper, "pay", "c2", paused_here=True).approved is True
 
     def test_a_blanket_approval_does_not_count_for_a_call_not_paused_here(self):
@@ -244,7 +248,8 @@ class TestSdkApproval:
         wrapper = RunContextWrapper(context={})
         wrapper.reject_tool(_item("c1"), always_reject=always)
         decision = _sdk_approval(wrapper, "pay", "c1", paused_here=paused_here)
-        assert decision is not None and decision.approved is False
+        assert decision is not None
+        assert decision.approved is False
 
     def test_another_tools_approval_does_not_count(self):
         wrapper = RunContextWrapper(context={})

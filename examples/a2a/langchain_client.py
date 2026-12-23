@@ -43,7 +43,7 @@ load_dotenv()
 
 from axiomatics_ai import AuthZConfig
 from axiomatics_ai.a2a import A2AClientAuthZ
-from axiomatics_ai import PDPConnection
+from axiomatics_ai import PdpConnection
 
 AGENT_URL = "http://127.0.0.1:9103"
 CANARY = "1200 Market Street"
@@ -57,7 +57,7 @@ def make_billing_tool(user: str, authz: bool):
     auth = None
     if authz:
         auth = A2AClientAuthZ(
-            AuthZConfig(connection=PDPConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
+            AuthZConfig(connection=PdpConnection(base_url=os.getenv("PDP_BASE_URL", "http://localhost:8080"))),
             context={"username": user},
             agent_name="billing-agent",
         )

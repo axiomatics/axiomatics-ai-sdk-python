@@ -30,7 +30,7 @@ from axiomatics_ai.core.enforcement import (
     _format_user_messages,
     authorized_tool_invocation,
 )
-from axiomatics_ai.core.hooks import AuthzHook
+from axiomatics_ai.core.hooks import AuthZHook
 from tests.pdp_fakes import classifier_input, FakePdpBase, decision_seam
 
 SUBJECT = {"username": "alice"}
@@ -38,7 +38,7 @@ ACTION = {"name": "tool_invocation"}
 RESOURCE = {"tool_name": "send_email", "to": "bob@x.com"}
 
 
-class _Recorder(AuthzHook):
+class _Recorder(AuthZHook):
     def __init__(self):
         self.enrichments = []
         self.decisions = []
@@ -227,8 +227,10 @@ class TestEnvironmentMerge:
     def test_multiple_enrichers_merged(self, pdp, llm):
         _call(_config(_intent(actions=["read"]), _intent(actions=["pay"], name="goal")), ["hi"])
         env = pdp.calls[0]["environment"]
-        assert env["intent_available"] is True and env["goal_available"] is True
-        assert "intent_read_recipients" in env and "goal_pay_recipients" in env
+        assert env["intent_available"] is True
+        assert env["goal_available"] is True
+        assert "intent_read_recipients" in env
+        assert "goal_pay_recipients" in env
 
     def test_policy_can_compare_call_with_intent(self, pdp, llm):
         # a policy-like PDP stub: permit only if the recipient is in the send intent
@@ -249,8 +251,10 @@ class TestUnavailable:
         assert _call(_config(_intent(), hooks=[rec]), ["hi"]) is False
         assert pdp.calls == []
         (decision,) = rec.decisions
-        assert decision.decision == "deny" and decision.cached is False
-        assert decision.enforcement_point == "tool_invocation" and decision.surface == "test"
+        assert decision.decision == "deny"
+        assert decision.cached is False
+        assert decision.enforcement_point == "before_tool"
+        assert decision.surface == "test"
 
     def test_fail_open_lets_pdp_decide_with_sentinel(self, pdp, llm):
         llm.fail = True
@@ -278,7 +282,8 @@ class TestUnavailable:
     def test_no_user_messages_fail_closed(self, pdp, llm, messages):
         rec = _Recorder()
         assert _call(_config(_intent(), _intent(name="goal"), hooks=[rec]), messages) is False
-        assert pdp.calls == [] and llm.contents == []
+        assert pdp.calls == []
+        assert llm.contents == []
         assert [e.enricher for e in rec.enrichments] == ["intent", "goal"]
         for event in rec.enrichments:
             assert event.point == "before_tool"
@@ -301,11 +306,13 @@ class TestEventsAndCache:
         _call(_config(_intent(), hooks=[rec]), ["earlier", "now"])
         (enrichment,) = rec.enrichments
         (decision,) = rec.decisions
-        assert enrichment.point == "before_tool" and enrichment.enricher == "intent"
+        assert enrichment.point == "before_tool"
+        assert enrichment.enricher == "intent"
         assert enrichment.available is True
         assert enrichment.content == "Earlier requests (oldest first):\n1. earlier\n\nCurrent request:\nnow"
         assert enrichment.attributes["intent_available"] is True
-        assert decision.decision == "permit" and decision.cached is False
+        assert decision.decision == "permit"
+        assert decision.cached is False
         assert enrichment.correlation_id is not None
         assert enrichment.correlation_id == decision.correlation_id
 
